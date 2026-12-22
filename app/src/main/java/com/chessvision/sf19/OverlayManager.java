@@ -143,21 +143,33 @@ public class OverlayManager {
         brp.topMargin = dp(6);
         btnRow.setLayoutParams(brp);
 
+        TextView btnLearn = makePillButton("Learn", "#242830", "#F6E05E");
+        btnLearn.setOnClickListener(v -> sendServiceAction(ScreenAnalyzerService.ACTION_LEARN_BOARD));
+
         TextView btnRescan = makePillButton("Re-scan", "#242830", "#F1F3F5");
+        LinearLayout.LayoutParams rp = (LinearLayout.LayoutParams) btnRescan.getLayoutParams();
+        rp.leftMargin = dp(5);
         btnRescan.setOnClickListener(v -> sendServiceAction(ScreenAnalyzerService.ACTION_RESET_BOARD));
 
         TextView btnAnalyze = makePillButton("Analyze", "#2F855A", "#FFFFFF");
         LinearLayout.LayoutParams ap = (LinearLayout.LayoutParams) btnAnalyze.getLayoutParams();
-        ap.leftMargin = dp(6);
+        ap.leftMargin = dp(5);
         btnAnalyze.setOnClickListener(v -> sendServiceAction(ScreenAnalyzerService.ACTION_FORCE_ANALYZE));
+
+        TextView btnTurn = makePillButton("Turn", "#242830", "#90CDF4");
+        LinearLayout.LayoutParams tp = (LinearLayout.LayoutParams) btnTurn.getLayoutParams();
+        tp.leftMargin = dp(5);
+        btnTurn.setOnClickListener(v -> sendServiceAction(ScreenAnalyzerService.ACTION_TOGGLE_TURN));
 
         TextView btnCircle = makePillButton("Hide ●", "#242830", "#9AA3B2");
         LinearLayout.LayoutParams cp = (LinearLayout.LayoutParams) btnCircle.getLayoutParams();
-        cp.leftMargin = dp(6);
+        cp.leftMargin = dp(5);
         btnCircle.setOnClickListener(v -> setCollapsed(true));
 
+        btnRow.addView(btnLearn);
         btnRow.addView(btnRescan);
         btnRow.addView(btnAnalyze);
+        btnRow.addView(btnTurn);
         btnRow.addView(btnCircle);
 
         expandedView.addView(topRow);

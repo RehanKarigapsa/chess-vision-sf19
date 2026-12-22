@@ -51,6 +51,7 @@ public class ScreenAnalyzerService extends Service {
     public static final String ACTION_CLEAR_MANUAL_RECT = "com.chessvision.sf19.ACTION_CLEAR_MANUAL_RECT";
     public static final String ACTION_TOGGLE_TURN = "com.chessvision.sf19.ACTION_TOGGLE_TURN";
     public static final String ACTION_FORCE_ANALYZE = "com.chessvision.sf19.ACTION_FORCE_ANALYZE";
+    public static final String ACTION_LEARN_BOARD = "com.chessvision.sf19.ACTION_LEARN_BOARD";
 
     public static final String BROADCAST_POSITION = "com.chessvision.sf19.BROADCAST_POSITION";
     public static final String BROADCAST_STATUS = "com.chessvision.sf19.BROADCAST_STATUS";
@@ -95,6 +96,7 @@ public class ScreenAnalyzerService extends Service {
     private Boolean flippedOverride = null; // null = auto-detect orientation
     private volatile boolean running = false;
     private volatile boolean appInForeground = false;
+    private volatile boolean learnRequested = false;
 
     private String lastCommittedPlacement = "";
     private String pendingPlacement = "";
@@ -109,6 +111,7 @@ public class ScreenAnalyzerService extends Service {
     public void onCreate() {
         super.onCreate();
         overlayManager = new OverlayManager(this);
+        BoardDetector.loadLearnedTemplates(new File(getFilesDir(), "pieces.bin"));
         createNotificationChannel();
     }
 
@@ -184,6 +187,12 @@ public class ScreenAnalyzerService extends Service {
             pendingPlacement = "";
             mainHandler.post(() -> overlayManager.clearAndShowStatus("Analyzing…"));
             emitClear("Analyzing…");
+            return START_STICKY;
+        }
+
+        if (ACTION_LEARN_BOARD.equals(action)) {
+            learnRequested = true;
+            mainHandler.post(() -> overlayManager.clearAndShowStatus("Learning pieces…"));
             return START_STICKY;
         }
 
@@ -382,6 +391,15 @@ public class ScreenAnalyzerService extends Service {
                 Rect detected = BoardDetector.autoDetectBoard(bmp, ignoreOverlay);
                 if (detected == null) return;
                 boardRect = detected;
+            }
+            if (learnRequested) {
+                learnRequested = false;
+                boolean learned = BoardDetector.learnFromStartingBoard(bmp, boardRect, new File(getFilesDir(), "pieces.bin"));
+                lastCommittedPlacement = "";
+                pendingPlacement = "";
+                final String msg = learned ? "Pieces learned!" : "Open starting board to Learn";
+                mainHandler.post(() -> overlayManager.setStatusText(msg));
+                emitStatus(msg, true);
             }
             rec = BoardDetector.recognizeBoard(bmp, boardRect, flippedOverride);
         }

@@ -406,10 +406,11 @@ public class BoardDetector {
         int startIdx = isWhite ? 0 : 6;
         int endIdx = isWhite ? 6 : 12;
 
+        float[][] activeTemplates = customTemplates != null ? customTemplates : PieceTemplates.TEMPLATES;
         char bestChar = '.';
         float bestNcc = -1f;
         for (int t = startIdx; t < endIdx; t++) {
-            float score = ncc(patch, PieceTemplates.TEMPLATES[t]);
+            float score = ncc(patch, activeTemplates[t]);
             if (score > bestNcc) {
                 bestNcc = score;
                 bestChar = PieceTemplates.PIECE_CHARS[t];
@@ -419,6 +420,110 @@ public class BoardDetector {
         if (bestNcc < 0.42f) return '?';
         confOut[0] = bestNcc;
         return bestChar;
+    }
+
+    private static volatile float[][] customTemplates = null;
+
+    /**
+     * Learns all 12 piece templates from a starting chess position on screen (like ChessOverlay2).
+     * Auto-detects whether White or Black is at the bottom by comparing pawn row brightness.
+     */
+    public static boolean learnFromStartingBoard(Bitmap bmp, Rect boardRect, java.io.File saveFile) {
+        if (bmp == null || boardRect == null) return false;
+        int left = Math.max(0, boardRect.left);
+        int top = Math.max(0, boardRect.top);
+        int bw = Math.min(boardRect.width(), bmp.getWidth() - left);
+        int bh = Math.min(boardRect.height(), bmp.getHeight() - top);
+        if (bw < 80 || bh < 80) return false;
+
+        int[] pixels = new int[bw * bh];
+        bmp.getPixels(pixels, 0, bw, left, top, bw, bh);
+        float tileW = bw / 8f;
+        float tileH = bh / 8f;
+
+        // Detect orientation by comparing brightness of row 6 vs row 1 pawns
+        float lumRow6 = extractTilePatchAndLum(pixels, bw, bh, 0 * tileW, 6 * tileH, tileW, tileH, new float[256]);
+        float lumRow1 = extractTilePatchAndLum(pixels, bw, bh, 0 * tileW, 1 * tileH, tileW, tileH, new float[256]);
+        boolean whiteAtBottom = lumRow6 >= lumRow1;
+
+        // Piece order: P, N, B, R, Q, K, p, n, b, r, q, k
+        int[][] coordsW = {{6,0},{7,1},{7,2},{7,0},{7,3},{7,4},{1,0},{0,1},{0,2},{0,0},{0,3},{0,4}};
+        int[][] coordsB = {{1,0},{0,1},{0,2},{0,0},{0,4},{0,3},{6,0},{7,1},{7,2},{7,0},{7,4},{7,3}};
+        int[][] coords = whiteAtBottom ? coordsW : coordsB;
+
+        float[][] learned = new float[12][256];
+        for (int i = 0; i < 12; i++) {
+            float lum = extractTilePatchAndLum(
+                    pixels, bw, bh,
+                    coords[i][1] * tileW, coords[i][0] * tileH,
+                    tileW, tileH, learned[i]);
+            if (lum < 0) return false;
+        }
+        customTemplates = learned;
+        if (saveFile != null) saveLearnedTemplates(saveFile, learned);
+        return true;
+    }
+
+    private static float extractTilePatchAndLum(
+            int[] pixels, int strideW, int maxH,
+            float tileLeft, float tileTop, float tileW, float tileH, float[] patch) {
+        int[] cornerR = new int[4], cornerG = new int[4], cornerB = new int[4];
+        float[][] offsets = {{0.07f, 0.07f}, {0.93f, 0.07f}, {0.07f, 0.93f}, {0.93f, 0.93f}};
+        for (int i = 0; i < 4; i++) {
+            int cx = clamp(Math.round(tileLeft + offsets[i][0] * tileW), 0, strideW - 1);
+            int cy = clamp(Math.round(tileTop + offsets[i][1] * tileH), 0, maxH - 1);
+            int c = pixels[cy * strideW + cx];
+            cornerR[i] = Color.red(c);
+            cornerG[i] = Color.green(c);
+            cornerB[i] = Color.blue(c);
+        }
+        Arrays.sort(cornerR); Arrays.sort(cornerG); Arrays.sort(cornerB);
+        int bgR = (cornerR[1] + cornerR[2]) / 2;
+        int bgG = (cornerG[1] + cornerG[2]) / 2;
+        int bgB = (cornerB[1] + cornerB[2]) / 2;
+
+        float fillSum = 0f, lumSum = 0f;
+        int fgCount = 0;
+        for (int py = 0; py < 16; py++) {
+            float fy = (py + 0.5f) / 16f;
+            int sy = clamp(Math.round(tileTop + (0.12f + 0.76f * fy) * tileH), 0, maxH - 1);
+            for (int px = 0; px < 16; px++) {
+                float fx = (px + 0.5f) / 16f;
+                int sx = clamp(Math.round(tileLeft + (0.12f + 0.76f * fx) * tileW), 0, strideW - 1);
+                int c = pixels[sy * strideW + sx];
+                int pr = Color.red(c), pg = Color.green(c), pb = Color.blue(c);
+                float dist = (float) Math.sqrt((pr - bgR) * (pr - bgR)
+                        + (pg - bgG) * (pg - bgG) + (pb - bgB) * (pb - bgB));
+                float val = Math.min(1f, Math.max(0f, (dist - 18f) / 45f));
+                patch[py * 16 + px] = val;
+                fillSum += val;
+                if (val > 0.4f) {
+                    lumSum += 0.299f * pr + 0.587f * pg + 0.114f * pb;
+                    fgCount++;
+                }
+            }
+        }
+        if (fillSum / 256f < 0.08f || fgCount == 0) return -1f;
+        return lumSum / fgCount;
+    }
+
+    public static void saveLearnedTemplates(java.io.File file, float[][] templates) {
+        try (java.io.DataOutputStream dos = new java.io.DataOutputStream(new java.io.FileOutputStream(file))) {
+            for (int i = 0; i < 12; i++) {
+                for (int j = 0; j < 256; j++) dos.writeFloat(templates[i][j]);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    public static void loadLearnedTemplates(java.io.File file) {
+        if (file == null || !file.exists()) return;
+        try (java.io.DataInputStream dis = new java.io.DataInputStream(new java.io.FileInputStream(file))) {
+            float[][] loaded = new float[12][256];
+            for (int i = 0; i < 12; i++) {
+                for (int j = 0; j < 256; j++) loaded[i][j] = dis.readFloat();
+            }
+            customTemplates = loaded;
+        } catch (Exception ignored) {}
     }
 
     private static RecognizedBoard buildRecognizedBoard(
