@@ -86,18 +86,18 @@
             android:id="@+id/txt_capture_status"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:paddingBottom="8dp"
-            android:text="Screen share idle — tap Start Screen Share to watch your chess app"
+            android:paddingBottom="10dp"
+            android:text="Screen share idle — tap Start Screen Share, then switch to your chess app"
             android:textColor="#9AA3B2"
             android:textSize="12sp" />
 
-        <!-- Eval Bar -->
+        <!-- Eval Bar (reflects screen-detected position only) -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingBottom="8dp">
+            android:paddingBottom="10dp">
 
             <TextView
                 android:id="@+id/txt_eval"
@@ -107,7 +107,7 @@
                 android:gravity="center"
                 android:paddingTop="4dp"
                 android:paddingBottom="4dp"
-                android:text="0.00"
+                android:text="--"
                 android:textColor="#141619"
                 android:textSize="13sp"
                 android:textStyle="bold"
@@ -136,19 +136,12 @@
                 android:typeface="monospace" />
         </LinearLayout>
 
-        <!-- Chessboard -->
-        <com.chessvision.sf19.ChessBoardView
-            android:id="@+id/chess_board"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content" />
-
-        <!-- Board Action Buttons -->
+        <!-- Screen Capture Controls -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
-            android:paddingTop="10dp"
-            android:paddingBottom="10dp">
+            android:paddingBottom="12dp">
 
             <Button
                 android:id="@+id/btn_flip"
@@ -162,37 +155,13 @@
                 android:textSize="12sp" />
 
             <Button
-                android:id="@+id/btn_undo"
-                android:layout_width="0dp"
-                android:layout_height="40dp"
-                android:layout_marginLeft="6dp"
-                android:layout_weight="1"
-                android:backgroundTint="#242830"
-                android:text="Undo"
-                android:textAllCaps="false"
-                android:textColor="#F1F3F5"
-                android:textSize="12sp" />
-
-            <Button
                 android:id="@+id/btn_reset"
                 android:layout_width="0dp"
                 android:layout_height="40dp"
                 android:layout_marginLeft="6dp"
                 android:layout_weight="1"
                 android:backgroundTint="#242830"
-                android:text="Reset"
-                android:textAllCaps="false"
-                android:textColor="#F1F3F5"
-                android:textSize="12sp" />
-
-            <Button
-                android:id="@+id/btn_fen"
-                android:layout_width="0dp"
-                android:layout_height="40dp"
-                android:layout_marginLeft="6dp"
-                android:layout_weight="1"
-                android:backgroundTint="#242830"
-                android:text="Set FEN"
+                android:text="Re-Scan"
                 android:textAllCaps="false"
                 android:textColor="#F1F3F5"
                 android:textSize="12sp" />
@@ -215,7 +184,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:paddingBottom="4dp"
-            android:text="Stockfish 19 Top Lines"
+            android:text="Stockfish 19 Screen Analysis"
             android:textColor="#9AA3B2"
             android:textSize="12sp"
             android:textStyle="bold" />
@@ -226,7 +195,7 @@
             android:layout_height="wrap_content"
             android:background="#1C1F24"
             android:padding="10dp"
-            android:text="Analyzing starting position…"
+            android:text="Waiting for screen-detected chessboard…"
             android:textColor="#F1F3F5"
             android:textSize="12sp"
             android:typeface="monospace" />
@@ -237,7 +206,7 @@
             android:layout_height="wrap_content"
             android:paddingTop="10dp"
             android:paddingBottom="4dp"
-            android:text="Move History"
+            android:text="Detected Moves"
             android:textColor="#9AA3B2"
             android:textSize="12sp"
             android:textStyle="bold" />
@@ -247,9 +216,9 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:background="#1C1F24"
-            android:minHeight="60dp"
+            android:minHeight="48dp"
             android:padding="10dp"
-            android:text="No moves yet."
+            android:text="No screen moves detected yet."
             android:textColor="#CBD5E0"
             android:textSize="12sp"
             android:typeface="monospace" />
@@ -306,7 +275,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:paddingBottom="8dp"
-                android:text="FEN: rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+                android:text="FEN: --"
                 android:textColor="#68D391"
                 android:textIsSelectable="true"
                 android:textSize="11sp"
@@ -314,8 +283,8 @@
 
             <ImageView
                 android:id="@+id/img_debug_board"
-                android:layout_width="220dp"
-                android:layout_height="220dp"
+                android:layout_width="240dp"
+                android:layout_height="240dp"
                 android:layout_gravity="center_horizontal"
                 android:background="#0D0F12"
                 android:contentDescription="Captured board debug view"

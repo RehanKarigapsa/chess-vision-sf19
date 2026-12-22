@@ -362,6 +362,8 @@ public class ScreenAnalyzerService extends Service {
                 String debugInfo = String.format(Locale.US, "Board %dx%d @(%d,%d) · %s · conf=%.2f",
                         boardRect.width(), boardRect.height(), boardRect.left, boardRect.top,
                         rec.flipped ? "Black bottom" : "White bottom", rec.avgConfidence);
+                saveTextFile("last_debug_fen.txt", fullFen);
+                saveTextFile("last_debug_info.txt", debugInfo);
 
                 Intent b = new Intent(BROADCAST_POSITION);
                 b.setPackage(getPackageName());
@@ -384,6 +386,15 @@ public class ScreenAnalyzerService extends Service {
             File out = new File(getCacheDir(), "last_screen.jpg");
             try (FileOutputStream fos = new FileOutputStream(out)) {
                 bmp.compress(Bitmap.CompressFormat.JPEG, 78, fos);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void saveTextFile(String name, String text) {
+        try {
+            File out = new File(getCacheDir(), name);
+            try (FileOutputStream fos = new FileOutputStream(out)) {
+                fos.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             }
         } catch (Throwable ignored) {}
     }

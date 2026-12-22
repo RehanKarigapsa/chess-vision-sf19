@@ -1,1 +1,0 @@
-# Chess Vision SF19

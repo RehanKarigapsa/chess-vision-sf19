@@ -52,7 +52,7 @@ public class BoardDetector {
         }
 
         int minDim = Math.min(sw, sh);
-        int minSize = Math.max(64, Math.round(minDim * 0.32f));
+        int minSize = Math.max(56, Math.round(minDim * 0.25f));
         int maxSize = minDim;
 
         float bestScore = -1f;
@@ -61,14 +61,14 @@ public class BoardDetector {
         int[] evenR = new int[32], evenG = new int[32], evenB = new int[32];
         int[] oddR = new int[32], oddG = new int[32], oddB = new int[32];
 
-        for (int size = maxSize; size >= minSize; size -= 6) {
+        for (int size = maxSize; size >= minSize; size -= 4) {
             float sq = size / 8f;
-            int stepXY = size > sw * 0.8f ? 3 : 5;
+            int stepXY = size > sw * 0.8f ? 2 : 4;
             for (int y = 0; y <= sh - size; y += stepXY) {
                 for (int x = 0; x <= sw - size; x += stepXY) {
                     if (overlapsTooMuch(scaledIgnore, x, y, size)) continue;
 
-                    // Fast 4-square pre-check before sampling all 64 squares
+                    // Fast 2-square pre-check before sampling all 64 squares
                     int c0 = smallPixels[clamp(Math.round(y + 3.08f * sq), 0, sh - 1) * sw + clamp(Math.round(x + 3.08f * sq), 0, sw - 1)];
                     int c1 = smallPixels[clamp(Math.round(y + 3.08f * sq), 0, sh - 1) * sw + clamp(Math.round(x + 4.08f * sq), 0, sw - 1)];
                     int preDist = Math.abs(Color.red(c0) - Color.red(c1))
@@ -155,7 +155,7 @@ public class BoardDetector {
     private static Rect refineBoardEdgesFullRes(Bitmap bmp, Rect coarse) {
         int w = bmp.getWidth();
         int h = bmp.getHeight();
-        int pad = Math.max(12, Math.round(w * 0.03f));
+        int pad = Math.max(16, Math.round(w * 0.04f));
 
         int roiLeft = Math.max(0, coarse.left - pad);
         int roiTop = Math.max(0, coarse.top - pad);
@@ -163,7 +163,7 @@ public class BoardDetector {
         int roiBottom = Math.min(h, coarse.bottom + pad);
         int rw = roiRight - roiLeft;
         int rh = roiBottom - roiTop;
-        if (rw < 100 || rh < 100) return coarse;
+        if (rw < 80 || rh < 80) return coarse;
 
         int[] pixels = new int[rw * rh];
         bmp.getPixels(pixels, 0, rw, roiLeft, roiTop, rw, rh);
@@ -201,39 +201,32 @@ public class BoardDetector {
         int baseSize = coarse.width();
         int baseY = coarse.top - roiTop;
         int baseX = coarse.left - roiLeft;
-        boolean isFullWidth = (coarse.left <= 4 && coarse.width() >= w - 8);
 
         int bestX = baseX, bestY = baseY, bestSize = baseSize;
         float bestScore = -1f;
 
-        int minS = Math.max(80, baseSize - pad);
+        int minS = Math.max(64, baseSize - pad);
         int maxS = Math.min(Math.min(rw, rh), baseSize + pad);
-        int xStart = isFullWidth ? 0 : Math.max(0, baseX - pad);
-        int xEnd = isFullWidth ? Math.min(4, rw - minS) : Math.min(rw - minS, baseX + pad);
 
+        // Use ONLY the 7 internal horizontal (k=1..7) and 7 internal vertical (k=1..7) lines
+        // so external UI elements (status bar, chat bubbles, captured-pieces bar) never bias the crop.
         for (int size = minS; size <= maxS; size++) {
             float sq = size / 8f;
             int maxY = Math.min(rh - size, baseY + pad);
             int minY = Math.max(0, baseY - pad);
             for (int y = minY; y <= maxY; y++) {
                 float yScore = 0;
-                for (int k = 0; k <= 8; k++) {
-                    int gy = clamp(Math.round(y + k * sq), 0, rh - 1);
-                    yScore += fullRowDiff[gy];
+                for (int k = 1; k < 8; k++) {
+                    yScore += fullRowDiff[clamp(Math.round(y + k * sq), 0, rh - 1)];
                 }
-                if (yScore < bestScore * 0.65f) continue;
+                if (yScore < bestScore * 0.45f) continue;
 
-                for (int x = xStart; x <= xEnd; x++) {
-                    if (x + size > rw) continue;
+                int maxX = Math.min(rw - size, baseX + pad);
+                int minX = Math.max(0, baseX - pad);
+                for (int x = minX; x <= maxX; x++) {
                     float xScore = 0;
-                    if (isFullWidth) {
-                        for (int k = 1; k < 8; k++) {
-                            xScore += fullColDiff[clamp(Math.round(x + k * sq), 0, rw - 1)];
-                        }
-                    } else {
-                        for (int k = 0; k <= 8; k++) {
-                            xScore += fullColDiff[clamp(Math.round(x + k * sq), 0, rw - 1)];
-                        }
+                    for (int k = 1; k < 8; k++) {
+                        xScore += fullColDiff[clamp(Math.round(x + k * sq), 0, rw - 1)];
                     }
                     float total = yScore + xScore;
                     if (total > bestScore) {
