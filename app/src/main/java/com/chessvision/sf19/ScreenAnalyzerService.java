@@ -9,6 +9,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
@@ -25,11 +28,15 @@ import android.os.Looper;
 import android.util.DisplayMetrics;
 import android.view.WindowManager;
 
+import java.io.File;
+import java.io.FileOutputStream;
 import java.nio.ByteBuffer;
+import java.util.Locale;
 
 /**
  * Foreground Service holding MediaProjection + VirtualDisplay + ImageReader
- * to watch the screen, auto-detect the chessboard, and emit legal moves.
+ * to watch the screen, auto-detect the chessboard (ignoring our own app & overlay),
+ * recognize all 64 squares, and emit updated FEN positions.
  */
 public class ScreenAnalyzerService extends Service {
 
@@ -39,17 +46,19 @@ public class ScreenAnalyzerService extends Service {
     public static final String ACTION_SET_FLIPPED = "com.chessvision.sf19.ACTION_SET_FLIPPED";
     public static final String ACTION_SYNC_FEN = "com.chessvision.sf19.ACTION_SYNC_FEN";
     public static final String ACTION_OVERLAY_UPDATE = "com.chessvision.sf19.ACTION_OVERLAY_UPDATE";
+    public static final String ACTION_SET_APP_FOREGROUND = "com.chessvision.sf19.ACTION_SET_APP_FOREGROUND";
 
-    public static final String BROADCAST_MOVE = "com.chessvision.sf19.BROADCAST_MOVE";
+    public static final String BROADCAST_POSITION = "com.chessvision.sf19.BROADCAST_POSITION";
     public static final String BROADCAST_STATUS = "com.chessvision.sf19.BROADCAST_STATUS";
 
     public static final String EXTRA_RESULT_CODE = "resultCode";
     public static final String EXTRA_RESULT_DATA = "resultData";
     public static final String EXTRA_FLIPPED = "flipped";
     public static final String EXTRA_FEN = "fen";
-    public static final String EXTRA_UCI = "uci";
     public static final String EXTRA_STATUS = "status";
     public static final String EXTRA_RUNNING = "running";
+    public static final String EXTRA_FOREGROUND = "foreground";
+    public static final String EXTRA_DEBUG_INFO = "debugInfo";
     public static final String EXTRA_EVAL_TEXT = "evalText";
     public static final String EXTRA_WHITE_ADV = "whiteAdv";
     public static final String EXTRA_BEST_MOVE = "bestMove";
@@ -59,6 +68,7 @@ public class ScreenAnalyzerService extends Service {
     private static final int NOTIF_ID = 1901;
 
     private MediaProjection mediaProjection;
+    private MediaProjection.Callback projectionCallback;
     private VirtualDisplay virtualDisplay;
     private ImageReader imageReader;
     private HandlerThread bgThread;
@@ -68,14 +78,16 @@ public class ScreenAnalyzerService extends Service {
     private OverlayManager overlayManager;
     private final ChessGame game = new ChessGame();
     private Rect boardRect = null;
-    private boolean flipped = false;
-    private boolean running = false;
+    private Boolean flippedOverride = null; // null = auto-detect orientation
+    private volatile boolean running = false;
+    private volatile boolean appInForeground = false;
 
-    private BoardDetector.SquareSig[][] lastStableSigs = null;
-    private BoardDetector.SquareSig[][] pendingSigs = null;
-    private int captureWidth = 720;
-    private int captureHeight = 1280;
+    private String lastCommittedPlacement = "";
+    private String pendingPlacement = "";
+    private int captureWidth = 540;
+    private int captureHeight = 960;
     private int captureDpi = 320;
+    private long lastDebugSaveMs = 0;
 
     @Override
     public void onCreate() {
@@ -95,26 +107,33 @@ public class ScreenAnalyzerService extends Service {
             return START_NOT_STICKY;
         }
 
+        if (ACTION_SET_APP_FOREGROUND.equals(action)) {
+            appInForeground = intent.getBooleanExtra(EXTRA_FOREGROUND, false);
+            return START_STICKY;
+        }
+
         if (ACTION_SET_FLIPPED.equals(action)) {
-            flipped = intent.getBooleanExtra(EXTRA_FLIPPED, false);
-            lastStableSigs = null;
-            pendingSigs = null;
+            flippedOverride = intent.getBooleanExtra(EXTRA_FLIPPED, false);
+            pendingPlacement = "";
             return START_STICKY;
         }
 
         if (ACTION_RESET_BOARD.equals(action)) {
             game.reset();
             boardRect = null;
-            lastStableSigs = null;
-            pendingSigs = null;
+            flippedOverride = null;
+            lastCommittedPlacement = "";
+            pendingPlacement = "";
             return START_STICKY;
         }
 
         if (ACTION_SYNC_FEN.equals(action)) {
             String fen = intent.getStringExtra(EXTRA_FEN);
-            if (fen != null) game.loadFen(fen);
-            lastStableSigs = null;
-            pendingSigs = null;
+            if (fen != null) {
+                game.loadFen(fen);
+                lastCommittedPlacement = fen.split("\\s+")[0];
+            }
+            pendingPlacement = "";
             return START_STICKY;
         }
 
@@ -130,9 +149,14 @@ public class ScreenAnalyzerService extends Service {
         if (ACTION_START.equals(action)) {
             int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0);
             Intent resultData = intent.getParcelableExtra(EXTRA_RESULT_DATA);
-            flipped = intent.getBooleanExtra(EXTRA_FLIPPED, false);
             String fen = intent.getStringExtra(EXTRA_FEN);
-            if (fen != null) game.loadFen(fen);
+            if (fen != null) {
+                game.loadFen(fen);
+                lastCommittedPlacement = fen.split("\\s+")[0];
+            }
+            boardRect = null;
+            flippedOverride = null;
+            pendingPlacement = "";
 
             startForegroundCompat();
             startCapture(resultCode, resultData);
@@ -148,7 +172,7 @@ public class ScreenAnalyzerService extends Service {
 
         Notification notif = new Notification.Builder(this, CHANNEL_ID)
                 .setContentTitle("Chess Vision SF19 Active")
-                .setContentText("Watching screen for chess moves…")
+                .setContentText("Watching screen for Chess.com / chess boards…")
                 .setSmallIcon(android.R.drawable.ic_menu_view)
                 .setContentIntent(pi)
                 .setOngoing(true)
@@ -160,8 +184,6 @@ public class ScreenAnalyzerService extends Service {
             startForeground(NOTIF_ID, notif);
         }
     }
-
-    private MediaProjection.Callback projectionCallback;
 
     private void startCapture(int resultCode, Intent resultData) {
         stopCaptureInternal(false);
@@ -181,7 +203,6 @@ public class ScreenAnalyzerService extends Service {
         WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         wm.getDefaultDisplay().getRealMetrics(metrics);
 
-        // Half resolution for fast 64-square sampling & low battery use
         captureWidth = Math.max(360, metrics.widthPixels / 2);
         captureHeight = Math.max(640, metrics.heightPixels / 2);
         captureDpi = metrics.densityDpi;
@@ -190,7 +211,7 @@ public class ScreenAnalyzerService extends Service {
         bgThread.start();
         bgHandler = new Handler(bgThread.getLooper());
 
-        // Android 14+ (API 34+) requires registerCallback() BEFORE createVirtualDisplay()
+        // Android 14+ requires registerCallback() BEFORE createVirtualDisplay()
         projectionCallback = new MediaProjection.Callback() {
             @Override
             public void onStop() {
@@ -216,8 +237,8 @@ public class ScreenAnalyzerService extends Service {
 
         running = true;
         mainHandler.post(() -> overlayManager.show());
-        emitStatus("Scanning screen for chessboard…", true);
-        bgHandler.postDelayed(pollRunnable, 350);
+        emitStatus("Switch to Chess.com — scanning for board…", true);
+        bgHandler.postDelayed(pollRunnable, 400);
     }
 
     private final Runnable pollRunnable = new Runnable() {
@@ -228,73 +249,118 @@ public class ScreenAnalyzerService extends Service {
             Bitmap bmp = null;
             try {
                 image = imageReader.acquireLatestImage();
-                if (image != null) {
+                if (image != null && !appInForeground) {
                     bmp = imageToBitmap(image);
+                    if (bmp != null) {
+                        processFrame(bmp);
+                    }
                 }
-                if (bmp != null) {
-                    processFrame(bmp);
-                }
-            } catch (Exception ignored) {
+            } catch (Throwable t) {
+                ChessVisionApp.saveCrash(ScreenAnalyzerService.this, Thread.currentThread(), t);
             } finally {
                 if (bmp != null && !bmp.isRecycled()) bmp.recycle();
                 if (image != null) image.close();
             }
             if (running && bgHandler != null) {
-                bgHandler.postDelayed(this, 260);
+                bgHandler.postDelayed(this, 280);
             }
         }
     };
 
     private void processFrame(Bitmap bmp) {
+        Rect ignoreOverlay = overlayManager.getOverlayRect(0.5f);
+
         if (boardRect == null) {
-            Rect detected = BoardDetector.autoDetectBoard(bmp);
-            if (detected != null) {
-                boardRect = detected;
-                lastStableSigs = BoardDetector.extractSignatures(bmp, boardRect, flipped);
-                pendingSigs = null;
-                emitStatus("Board locked — watching moves", true);
-                mainHandler.post(() -> overlayManager.setStatusText("Board locked"));
+            Rect detected = BoardDetector.autoDetectBoard(bmp, ignoreOverlay);
+            if (detected == null) return;
+            boardRect = detected;
+        }
+
+        BoardDetector.RecognizedBoard rec = BoardDetector.recognizeBoard(bmp, boardRect, flippedOverride);
+        if (rec == null || rec.avgConfidence < 0.30f) {
+            // Board may have scrolled or closed; re-search next frame
+            boardRect = null;
+            pendingPlacement = "";
+            return;
+        }
+
+        // Save annotated debug board image at most once per 1.2s or when position changes
+        long now = System.currentTimeMillis();
+        boolean changed = !rec.placementFen.equals(lastCommittedPlacement);
+        if (changed) {
+            if (!rec.placementFen.equals(pendingPlacement)) {
+                pendingPlacement = rec.placementFen;
+                return; // Wait for 2nd consecutive stable frame
             }
-            return;
-        }
 
-        BoardDetector.SquareSig[][] curr = BoardDetector.extractSignatures(bmp, boardRect, flipped);
-        if (curr == null) return;
+            int syncResult = game.applyDetectedBoard(rec.board);
+            lastCommittedPlacement = rec.placementFen;
+            pendingPlacement = "";
 
-        if (lastStableSigs == null) {
-            lastStableSigs = curr;
-            return;
-        }
+            if (syncResult > 0) {
+                saveDebugCapture(bmp, boardRect, rec);
+                String fullFen = game.getFen();
+                String debugInfo = String.format(Locale.US, "Board %dx%d @(%d,%d) · %s · conf=%.2f",
+                        boardRect.width(), boardRect.height(), boardRect.left, boardRect.top,
+                        rec.flipped ? "Black bottom" : "White bottom", rec.avgConfidence);
 
-        if (BoardDetector.isStable(lastStableSigs, curr)) {
-            pendingSigs = null;
-            return;
-        }
+                Intent b = new Intent(BROADCAST_POSITION);
+                b.setPackage(getPackageName());
+                b.putExtra(EXTRA_FEN, fullFen);
+                b.putExtra(EXTRA_FLIPPED, rec.flipped);
+                b.putExtra(EXTRA_DEBUG_INFO, debugInfo);
+                sendBroadcast(b);
 
-        // Require 2 consecutive matching frames to avoid animation false triggers
-        if (pendingSigs == null || !BoardDetector.isStable(pendingSigs, curr)) {
-            pendingSigs = curr;
-            return;
+                emitStatus(syncResult == 1 ? "Move detected & analyzed" : "Full board synced", true);
+                lastDebugSaveMs = now;
+            }
+        } else if (now - lastDebugSaveMs > 1500) {
+            saveDebugCapture(bmp, boardRect, rec);
+            lastDebugSaveMs = now;
         }
+    }
 
-        ChessGame.Move move = BoardDetector.detectLegalMove(game, lastStableSigs, curr);
-        if (move != null) {
-            game.makeMove(move);
-            lastStableSigs = curr;
-            pendingSigs = null;
-            String uci = move.toUci();
-            String fen = game.getFen();
-            Intent b = new Intent(BROADCAST_MOVE);
-            b.setPackage(getPackageName());
-            b.putExtra(EXTRA_UCI, uci);
-            b.putExtra(EXTRA_FEN, fen);
-            sendBroadcast(b);
-            emitStatus("Move: " + uci, true);
-        } else {
-            // Re-baseline if board drifted or user scrolled
-            lastStableSigs = curr;
-            pendingSigs = null;
-        }
+    private void saveDebugCapture(Bitmap bmp, Rect rect, BoardDetector.RecognizedBoard rec) {
+        try {
+            int l = Math.max(0, rect.left);
+            int t = Math.max(0, rect.top);
+            int s = Math.min(rect.width(), Math.min(bmp.getWidth() - l, bmp.getHeight() - t));
+            if (s < 64) return;
+            Bitmap crop = Bitmap.createBitmap(bmp, l, t, s, s);
+            Bitmap scaled = Bitmap.createScaledBitmap(crop, 320, 320, true);
+            crop.recycle();
+
+            Canvas c = new Canvas(scaled);
+            Paint gridPaint = new Paint();
+            gridPaint.setColor(Color.argb(180, 104, 211, 145));
+            gridPaint.setStrokeWidth(1.5f);
+            float sq = 320f / 8f;
+            for (int k = 1; k < 8; k++) {
+                c.drawLine(k * sq, 0, k * sq, 320, gridPaint);
+                c.drawLine(0, k * sq, 320, k * sq, gridPaint);
+            }
+
+            Paint txtPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            txtPaint.setColor(Color.YELLOW);
+            txtPaint.setTextSize(14f);
+            txtPaint.setShadowLayer(2f, 1f, 1f, Color.BLACK);
+            for (int gr = 0; gr < 8; gr++) {
+                for (int gc = 0; gc < 8; gc++) {
+                    int r = rec.flipped ? 7 - gr : gr;
+                    int col = rec.flipped ? 7 - gc : gc;
+                    char p = rec.board[r][col];
+                    if (p != '.') {
+                        c.drawText(String.valueOf(p), gc * sq + 4, gr * sq + 14, txtPaint);
+                    }
+                }
+            }
+
+            File out = new File(getCacheDir(), "debug_board.jpg");
+            try (FileOutputStream fos = new FileOutputStream(out)) {
+                scaled.compress(Bitmap.CompressFormat.JPEG, 82, fos);
+            }
+            scaled.recycle();
+        } catch (Throwable ignored) {}
     }
 
     private Bitmap imageToBitmap(Image image) {

@@ -542,4 +542,69 @@ public class ChessGame {
             }
         }
     }
+
+    /**
+     * Synchronizes this ChessGame to a full 8x8 detected board.
+     * Returns: 0 = unchanged, 1 = advanced by 1 legal move, 2 = full position sync (mid-game or missed moves).
+     */
+    public int applyDetectedBoard(char[][] detected) {
+        if (detected == null) return 0;
+        if (boardsEqual(this.board, detected)) return 0;
+
+        // 1. Check if a single legal move from current position produces `detected`
+        for (Move m : getLegalMoves()) {
+            StateSnapshot snap = captureSnapshot();
+            applyMoveRaw(m);
+            boolean match = boardsEqual(this.board, detected);
+            restoreSnapshot(snap);
+            if (match) {
+                makeMove(m);
+                return 1;
+            }
+        }
+
+        // 2. Otherwise, mid-game or missed moves: sync full board directly
+        // Infer who moved if only one color's pieces changed
+        boolean whiteChanged = false, blackChanged = false;
+        for (int r = 0; r < 8; r++) {
+            for (int c = 0; c < 8; c++) {
+                char a = this.board[r][c];
+                char b = detected[r][c];
+                if (a != b) {
+                    if (isWhitePiece(a) || isWhitePiece(b)) whiteChanged = true;
+                    if ((a != '.' && !isWhitePiece(a)) || (b != '.' && !isWhitePiece(b))) blackChanged = true;
+                }
+            }
+        }
+        boolean nextTurn = whiteTurn;
+        if (whiteChanged && !blackChanged) nextTurn = false;
+        else if (blackChanged && !whiteChanged) nextTurn = true;
+        else if (BoardDetector.buildPlacementFen(detected).equals("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR")) {
+            nextTurn = true;
+        }
+
+        for (int r = 0; r < 8; r++) {
+            System.arraycopy(detected[r], 0, this.board[r], 0, 8);
+        }
+        this.whiteTurn = nextTurn;
+        this.wk = (board[7][4] == 'K' && board[7][7] == 'R');
+        this.wq = (board[7][4] == 'K' && board[7][0] == 'R');
+        this.bk = (board[0][4] == 'k' && board[0][7] == 'r');
+        this.bq = (board[0][4] == 'k' && board[0][0] == 'r');
+        this.epRow = -1;
+        this.epCol = -1;
+        this.history.clear();
+        this.sanHistory.clear();
+        this.lastMove = null;
+        return 2;
+    }
+
+    private static boolean boardsEqual(char[][] a, char[][] b) {
+        for (int r = 0; r < 8; r++) {
+            for (int c = 0; c < 8; c++) {
+                if (a[r][c] != b[r][c]) return false;
+            }
+        }
+        return true;
+    }
 }

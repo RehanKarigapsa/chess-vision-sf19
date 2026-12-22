@@ -20,12 +20,13 @@
             android:paddingBottom="10dp">
 
             <TextView
+                android:id="@+id/txt_app_title"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Chess Vision · Stockfish 19"
+                android:text="Chess Vision · SF19"
                 android:textColor="#F1F3F5"
-                android:textSize="18sp"
+                android:textSize="17sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -238,6 +239,74 @@
             android:textColor="#CBD5E0"
             android:textSize="12sp"
             android:typeface="monospace" />
+
+        <!-- Debug View Header & Container -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingTop="12dp"
+            android:paddingBottom="4dp">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Debug Capture &amp; Detected FEN"
+                android:textColor="#9AA3B2"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btn_toggle_debug"
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:backgroundTint="#242830"
+                android:text="Hide Debug"
+                android:textAllCaps="false"
+                android:textColor="#68D391"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/debug_container"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="#1C1F24"
+            android:orientation="vertical"
+            android:padding="10dp">
+
+            <TextView
+                android:id="@+id/txt_debug_info"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingBottom="6dp"
+                android:text="No screen capture yet."
+                android:textColor="#9AA3B2"
+                android:textSize="11sp"
+                android:typeface="monospace" />
+
+            <TextView
+                android:id="@+id/txt_debug_fen"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingBottom="8dp"
+                android:text="FEN: rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+                android:textColor="#68D391"
+                android:textIsSelectable="true"
+                android:textSize="11sp"
+                android:typeface="monospace" />
+
+            <ImageView
+                android:id="@+id/img_debug_board"
+                android:layout_width="220dp"
+                android:layout_height="220dp"
+                android:layout_gravity="center_horizontal"
+                android:background="#0D0F12"
+                android:contentDescription="Captured board debug view"
+                android:scaleType="fitCenter" />
+        </LinearLayout>
 
     </LinearLayout>
 </ScrollView>

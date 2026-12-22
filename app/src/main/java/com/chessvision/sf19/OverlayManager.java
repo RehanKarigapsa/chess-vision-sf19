@@ -166,6 +166,19 @@ public class OverlayManager {
         showing = false;
     }
 
+    public android.graphics.Rect getOverlayRect(float captureScale) {
+        if (!showing || rootView == null || params == null) return null;
+        int w = rootView.getWidth();
+        int h = rootView.getHeight();
+        if (w <= 0 || h <= 0) return null;
+        return new android.graphics.Rect(
+                Math.round(params.x * captureScale),
+                Math.round(params.y * captureScale),
+                Math.round((params.x + w) * captureScale),
+                Math.round((params.y + h) * captureScale)
+        );
+    }
+
     private int dp(int val) {
         return Math.round(TypedValue.applyDimension(
                 TypedValue.COMPLEX_UNIT_DIP, val, context.getResources().getDisplayMetrics()));

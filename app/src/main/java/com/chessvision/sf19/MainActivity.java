@@ -39,9 +39,12 @@ public class MainActivity extends Activity implements StockfishEngine.Listener {
     private StockfishEngine engine;
 
     private ChessBoardView boardView;
-    private Button btnScreenShare;
+    private Button btnScreenShare, btnToggleDebug;
     private Spinner spinnerMode, spinnerDepth;
-    private TextView txtEngineStatus, txtCaptureStatus, txtEval, txtDepth, txtPvLines, txtHistory;
+    private TextView txtAppTitle, txtEngineStatus, txtCaptureStatus, txtEval, txtDepth, txtPvLines, txtHistory;
+    private TextView txtDebugInfo, txtDebugFen;
+    private android.widget.ImageView imgDebugBoard;
+    private View debugContainer;
     private ProgressBar evalProgress;
 
     private boolean isSharing = false;
@@ -51,10 +54,16 @@ public class MainActivity extends Activity implements StockfishEngine.Listener {
         @Override
         public void onReceive(Context context, Intent intent) {
             String action = intent.getAction();
-            if (ScreenAnalyzerService.BROADCAST_MOVE.equals(action)) {
-                String uci = intent.getStringExtra(ScreenAnalyzerService.EXTRA_UCI);
-                if (uci != null && game.makeUciMove(uci)) {
+            if (ScreenAnalyzerService.BROADCAST_POSITION.equals(action)) {
+                String fen = intent.getStringExtra(ScreenAnalyzerService.EXTRA_FEN);
+                boolean flipped = intent.getBooleanExtra(ScreenAnalyzerService.EXTRA_FLIPPED, boardView.isFlipped());
+                String debugInfo = intent.getStringExtra(ScreenAnalyzerService.EXTRA_DEBUG_INFO);
+                if (fen != null && game.loadFen(fen)) {
+                    boardView.setFlipped(flipped);
                     onBoardChanged(false);
+                    txtDebugFen.setText("FEN: " + fen);
+                    if (debugInfo != null) txtDebugInfo.setText(debugInfo);
+                    refreshDebugImage();
                 }
             } else if (ScreenAnalyzerService.BROADCAST_STATUS.equals(action)) {
                 String status = intent.getStringExtra(ScreenAnalyzerService.EXTRA_STATUS);
@@ -73,15 +82,32 @@ public class MainActivity extends Activity implements StockfishEngine.Listener {
 
         boardView = findViewById(R.id.chess_board);
         btnScreenShare = findViewById(R.id.btn_screen_share);
+        btnToggleDebug = findViewById(R.id.btn_toggle_debug);
         spinnerMode = findViewById(R.id.spinner_mode);
         spinnerDepth = findViewById(R.id.spinner_depth);
+        txtAppTitle = findViewById(R.id.txt_app_title);
         txtEngineStatus = findViewById(R.id.txt_engine_status);
         txtCaptureStatus = findViewById(R.id.txt_capture_status);
         txtEval = findViewById(R.id.txt_eval);
         txtDepth = findViewById(R.id.txt_depth);
         txtPvLines = findViewById(R.id.txt_pv_lines);
         txtHistory = findViewById(R.id.txt_history);
+        txtDebugInfo = findViewById(R.id.txt_debug_info);
+        txtDebugFen = findViewById(R.id.txt_debug_fen);
+        imgDebugBoard = findViewById(R.id.img_debug_board);
+        debugContainer = findViewById(R.id.debug_container);
         evalProgress = findViewById(R.id.eval_progress);
+
+        try {
+            String ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            txtAppTitle.setText("Chess Vision · SF19 v" + ver);
+        } catch (Exception ignored) {}
+
+        btnToggleDebug.setOnClickListener(v -> {
+            boolean show = debugContainer.getVisibility() != View.VISIBLE;
+            debugContainer.setVisibility(show ? View.VISIBLE : View.GONE);
+            btnToggleDebug.setText(show ? "Hide Debug" : "Show Debug");
+        });
 
         boardView.setGame(game);
         boardView.setOnMoveListener(move -> {
@@ -99,6 +125,14 @@ public class MainActivity extends Activity implements StockfishEngine.Listener {
         triggerAnalysis();
 
         checkAndShowCrashDialog();
+    }
+
+    private void refreshDebugImage() {
+        java.io.File f = new java.io.File(getCacheDir(), "debug_board.jpg");
+        if (f.exists()) {
+            android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeFile(f.getAbsolutePath());
+            if (bmp != null) imgDebugBoard.setImageBitmap(bmp);
+        }
     }
 
     private void checkAndShowCrashDialog() {
@@ -391,19 +425,30 @@ public class MainActivity extends Activity implements StockfishEngine.Listener {
     protected void onResume() {
         super.onResume();
         IntentFilter filter = new IntentFilter();
-        filter.addAction(ScreenAnalyzerService.BROADCAST_MOVE);
+        filter.addAction(ScreenAnalyzerService.BROADCAST_POSITION);
         filter.addAction(ScreenAnalyzerService.BROADCAST_STATUS);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(serviceReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
         } else {
             registerReceiver(serviceReceiver, filter);
         }
+        notifyForeground(true);
+        refreshDebugImage();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
+        notifyForeground(false);
         try { unregisterReceiver(serviceReceiver); } catch (Exception ignored) {}
+    }
+
+    private void notifyForeground(boolean fg) {
+        if (!isSharing) return;
+        Intent i = new Intent(this, ScreenAnalyzerService.class);
+        i.setAction(ScreenAnalyzerService.ACTION_SET_APP_FOREGROUND);
+        i.putExtra(ScreenAnalyzerService.EXTRA_FOREGROUND, fg);
+        startService(i);
     }
 
     @Override
