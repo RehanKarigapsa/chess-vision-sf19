@@ -1,0 +1,58 @@
+name: Inspect ChessOverlay2 APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download ChessOverlay2.apk
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/oldapk
+          gh release download Old_version -p "ChessOverlay2.apk" -D /tmp/oldapk
+          ls -lh /tmp/oldapk/ChessOverlay2.apk
+
+      - name: Install jadx and decompile
+        run: |
+          curl -fL "https://github.com/skylot/jadx/releases/download/v1.5.1/jadx-1.5.1.zip" -o /tmp/jadx.zip
+          unzip -q /tmp/jadx.zip -d /tmp/jadx
+          /tmp/jadx/bin/jadx -d /tmp/decompiled --no-res /tmp/oldapk/ChessOverlay2.apk || true
+          mkdir -p /tmp/inspect_out
+          unzip -l /tmp/oldapk/ChessOverlay2.apk > /tmp/inspect_out/apk_contents.txt
+          find /tmp/decompiled/sources -type f > /tmp/inspect_out/source_files.txt
+          cat /tmp/inspect_out/source_files.txt | head -n 120
+
+      - name: Push decompiled app sources to old-inspect branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan old-inspect
+          git rm -rf . >/dev/null 2>&1 || true
+          cp /tmp/inspect_out/apk_contents.txt .
+          cp /tmp/inspect_out/source_files.txt .
+          mkdir -p decompiled
+          # Copy only app's own packages (skip androidx/kotlin/com/google)
+          for dir in /tmp/decompiled/sources/*/*; do
+            case "$dir" in
+              */androidx/*|*/android/*|*/kotlin/*|*/kotlinx/*|*/com/google/*|*/org/*) ;;
+              *) cp -r "$dir" decompiled/ 2>/dev/null || true ;;
+            esac
+          done
+          # Also copy any non-stockfish assets
+          unzip -q /tmp/oldapk/ChessOverlay2.apk "assets/*" -d /tmp/old_assets 2>/dev/null || true
+          if [ -d /tmp/old_assets/assets ]; then
+            mkdir -p old_assets
+            find /tmp/old_assets/assets -maxdepth 2 -size -500k -exec cp -r {} old_assets/ \; 2>/dev/null || true
+          fi
+          git add -A
+          git commit -m "Decompiled ChessOverlay2.apk sources for inspection"
+          git push -f origin old-inspect
