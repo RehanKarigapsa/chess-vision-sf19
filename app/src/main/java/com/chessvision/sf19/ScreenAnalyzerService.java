@@ -49,9 +49,11 @@ public class ScreenAnalyzerService extends Service {
     public static final String ACTION_SET_APP_FOREGROUND = "com.chessvision.sf19.ACTION_SET_APP_FOREGROUND";
     public static final String ACTION_SET_MANUAL_RECT = "com.chessvision.sf19.ACTION_SET_MANUAL_RECT";
     public static final String ACTION_CLEAR_MANUAL_RECT = "com.chessvision.sf19.ACTION_CLEAR_MANUAL_RECT";
+    public static final String ACTION_TOGGLE_TURN = "com.chessvision.sf19.ACTION_TOGGLE_TURN";
 
     public static final String BROADCAST_POSITION = "com.chessvision.sf19.BROADCAST_POSITION";
     public static final String BROADCAST_STATUS = "com.chessvision.sf19.BROADCAST_STATUS";
+    public static final String BROADCAST_CLEAR = "com.chessvision.sf19.BROADCAST_CLEAR";
 
     public static final String EXTRA_RESULT_CODE = "resultCode";
     public static final String EXTRA_RESULT_DATA = "resultData";
@@ -61,6 +63,8 @@ public class ScreenAnalyzerService extends Service {
     public static final String EXTRA_RUNNING = "running";
     public static final String EXTRA_FOREGROUND = "foreground";
     public static final String EXTRA_DEBUG_INFO = "debugInfo";
+    public static final String EXTRA_READABLE_HISTORY = "readableHistory";
+    public static final String EXTRA_REASON = "reason";
     public static final String EXTRA_EVAL_TEXT = "evalText";
     public static final String EXTRA_WHITE_ADV = "whiteAdv";
     public static final String EXTRA_BEST_MOVE = "bestMove";
@@ -160,6 +164,20 @@ public class ScreenAnalyzerService extends Service {
             flippedOverride = null;
             lastCommittedPlacement = "";
             pendingPlacement = "";
+            return START_STICKY;
+        }
+
+        if (ACTION_TOGGLE_TURN.equals(action)) {
+            game.toggleTurn();
+            String fullFen = game.getFen();
+            saveTextFile("last_debug_fen.txt", fullFen);
+            mainHandler.post(() -> overlayManager.clearAndShowStatus("Analyzing…"));
+            Intent b = new Intent(BROADCAST_POSITION);
+            b.setPackage(getPackageName());
+            b.putExtra(EXTRA_FEN, fullFen);
+            b.putExtra(EXTRA_FLIPPED, flippedOverride != null ? flippedOverride : false);
+            b.putStringArrayListExtra(EXTRA_READABLE_HISTORY, new java.util.ArrayList<>(game.getReadableHistory()));
+            sendBroadcast(b);
             return START_STICKY;
         }
 
@@ -328,25 +346,25 @@ public class ScreenAnalyzerService extends Service {
         }
 
         BoardDetector.RecognizedBoard rec = BoardDetector.recognizeBoard(bmp, boardRect, flippedOverride);
-        if (rec == null || rec.avgConfidence < 0.30f) {
-            if (manualNormRect == null) boardRect = null;
+        if (rec == null || rec.unclear || !BoardDetector.isLegalPosition(rec.board)) {
+            if (rec == null && manualNormRect == null) boardRect = null;
             pendingPlacement = "";
-            return;
-        }
-
-        // Reject illegal positions (e.g. missing kings, pawns on rank 1/8) instead of sending to Stockfish
-        if (!BoardDetector.isLegalPosition(rec.board)) {
-            pendingPlacement = "";
-            if (now - lastDebugSaveMs > 1500) {
+            mainHandler.post(() -> overlayManager.clearAndShowStatus("Board not clear"));
+            emitClear("Board not clear");
+            emitStatus("Board not clear", true);
+            if (rec != null && now - lastDebugSaveMs > 1200) {
                 saveDebugCapture(bmp, boardRect, rec);
                 lastDebugSaveMs = now;
             }
-            emitStatus("Waiting for valid board (illegal/partial frame)", true);
             return;
         }
 
         boolean changed = !rec.placementFen.equals(lastCommittedPlacement);
         if (changed) {
+            // Clear old answer immediately when the board changes
+            mainHandler.post(() -> overlayManager.clearAndShowStatus("Analyzing…"));
+            emitClear("Analyzing…");
+
             if (!rec.placementFen.equals(pendingPlacement)) {
                 pendingPlacement = rec.placementFen;
                 return; // Wait for 2nd consecutive stable frame
@@ -370,6 +388,7 @@ public class ScreenAnalyzerService extends Service {
                 b.putExtra(EXTRA_FEN, fullFen);
                 b.putExtra(EXTRA_FLIPPED, rec.flipped);
                 b.putExtra(EXTRA_DEBUG_INFO, debugInfo);
+                b.putStringArrayListExtra(EXTRA_READABLE_HISTORY, new java.util.ArrayList<>(game.getReadableHistory()));
                 sendBroadcast(b);
 
                 emitStatus(syncResult == 1 ? "Move detected & analyzed" : "Full board synced", true);
@@ -379,6 +398,13 @@ public class ScreenAnalyzerService extends Service {
             saveDebugCapture(bmp, boardRect, rec);
             lastDebugSaveMs = now;
         }
+    }
+
+    private void emitClear(String reason) {
+        Intent i = new Intent(BROADCAST_CLEAR);
+        i.setPackage(getPackageName());
+        i.putExtra(EXTRA_REASON, reason);
+        sendBroadcast(i);
     }
 
     private void saveLastScreen(Bitmap bmp) {
@@ -403,9 +429,10 @@ public class ScreenAnalyzerService extends Service {
         try {
             int l = Math.max(0, rect.left);
             int t = Math.max(0, rect.top);
-            int s = Math.min(rect.width(), Math.min(bmp.getWidth() - l, bmp.getHeight() - t));
-            if (s < 64) return;
-            Bitmap crop = Bitmap.createBitmap(bmp, l, t, s, s);
+            int w = Math.min(rect.width(), bmp.getWidth() - l);
+            int h = Math.min(rect.height(), bmp.getHeight() - t);
+            if (w < 64 || h < 64) return;
+            Bitmap crop = Bitmap.createBitmap(bmp, l, t, w, h);
             Bitmap scaled = Bitmap.createScaledBitmap(crop, 320, 320, true);
             crop.recycle();
 

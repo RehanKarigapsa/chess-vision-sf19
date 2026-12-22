@@ -7,23 +7,25 @@ import android.graphics.Rect;
 import java.util.Arrays;
 
 /**
- * Full-board 64-square Chessboard & Piece Recognizer.
- * Detects exact board edges at full capture resolution, ignores the floating overlay,
- * validates legal chess positions (rejecting missing kings/illegal boards),
- * and classifies every square using 16x16 Chess.com Neo piece templates.
+ * Full-Screen 8x8 Chessboard Grid & Piece Recognizer.
+ * Scans the entire screen for any 8x8 tile grid, refines horizontal (tileW) and
+ * vertical (tileH) grid lines independently to within 1-2px at full resolution,
+ * rejects unclear/obstructed squares instead of guessing, and recognizes all 12 piece types.
  */
 public class BoardDetector {
 
     public static class RecognizedBoard {
         public final char[][] board = new char[8][8]; // [row 0=rank8][col 0=a]
         public boolean flipped;
+        public boolean unclear;
         public float avgConfidence;
+        public float minPieceConfidence = 1f;
         public String placementFen;
     }
 
     /**
-     * Auto-detects the 8x8 square chessboard in `bmp` with coarse search followed by
-     * full-resolution 1px edge refinement, ignoring `ignoreRect` (floating overlay).
+     * Scans the entire screen `bmp` for an 8x8 chessboard grid (any tile size, any position),
+     * ignoring `ignoreRect` (floating window), and refines width and height separately.
      */
     public static Rect autoDetectBoard(Bitmap bmp, Rect ignoreRect) {
         if (bmp == null) return null;
@@ -31,10 +33,10 @@ public class BoardDetector {
         int h = bmp.getHeight();
         if (w < 160 || h < 160) return null;
 
-        // Stage 1: Resolution-independent coarse 8x8 checkerboard + grid scan (~240px wide)
-        float scale = Math.min(1f, 240f / w);
-        int sw = Math.max(120, Math.round(w * scale));
-        int sh = Math.max(120, Math.round(h * scale));
+        // Stage 1: Full-screen coarse 8x8 grid scan (~280px wide)
+        float scale = Math.min(1f, 280f / w);
+        int sw = Math.max(140, Math.round(w * scale));
+        int sh = Math.max(140, Math.round(h * scale));
         Bitmap small = (sw == w && sh == h) ? bmp : Bitmap.createScaledBitmap(bmp, sw, sh, false);
 
         int[] smallPixels = new int[sw * sh];
@@ -68,7 +70,7 @@ public class BoardDetector {
                 for (int x = 0; x <= sw - size; x += stepXY) {
                     if (overlapsTooMuch(scaledIgnore, x, y, size)) continue;
 
-                    // Fast 2-square pre-check before sampling all 64 squares
+                    // Fast 2-square pre-check before sampling all 64 tiles
                     int c0 = smallPixels[clamp(Math.round(y + 3.08f * sq), 0, sh - 1) * sw + clamp(Math.round(x + 3.08f * sq), 0, sw - 1)];
                     int c1 = smallPixels[clamp(Math.round(y + 3.08f * sq), 0, sh - 1) * sw + clamp(Math.round(x + 4.08f * sq), 0, sw - 1)];
                     int preDist = Math.abs(Color.red(c0) - Color.red(c1))
@@ -148,14 +150,18 @@ public class BoardDetector {
 
         if (coarseRect == null) return null;
 
-        // Stage 2: Full-resolution 1px edge refinement around coarseRect
+        // Stage 2: Refine width (tileW) and height (tileH) SEPARATELY at full 1px resolution
         return refineBoardEdgesFullRes(bmp, coarseRect);
     }
 
+    /**
+     * Refines left/width and top/height independently using the 7 internal vertical
+     * and 7 internal horizontal grid lines at 1px full capture resolution.
+     */
     private static Rect refineBoardEdgesFullRes(Bitmap bmp, Rect coarse) {
         int w = bmp.getWidth();
         int h = bmp.getHeight();
-        int pad = Math.max(16, Math.round(w * 0.04f));
+        int pad = Math.max(18, Math.round(w * 0.04f));
 
         int roiLeft = Math.max(0, coarse.left - pad);
         int roiTop = Math.max(0, coarse.top - pad);
@@ -198,43 +204,50 @@ public class BoardDetector {
             fullColDiff[x] = count > 0 ? sum / count : 0f;
         }
 
-        int baseSize = coarse.width();
+        // 1. Independently refine (top, boardHeight) from 7 internal horizontal lines (k=1..7)
+        int baseH = coarse.height();
         int baseY = coarse.top - roiTop;
-        int baseX = coarse.left - roiLeft;
-
-        int bestX = baseX, bestY = baseY, bestSize = baseSize;
-        float bestScore = -1f;
-
-        int minS = Math.max(64, baseSize - pad);
-        int maxS = Math.min(Math.min(rw, rh), baseSize + pad);
-
-        // Use ONLY the 7 internal horizontal (k=1..7) and 7 internal vertical (k=1..7) lines
-        // so external UI elements (status bar, chat bubbles, captured-pieces bar) never bias the crop.
-        for (int size = minS; size <= maxS; size++) {
-            float sq = size / 8f;
-            int maxY = Math.min(rh - size, baseY + pad);
+        int bestY = baseY, bestH = baseH;
+        float bestYScore = -1f;
+        int minH = Math.max(64, baseH - pad);
+        int maxH = Math.min(rh, baseH + pad);
+        for (int bh = minH; bh <= maxH; bh++) {
+            float tileH = bh / 8f;
             int minY = Math.max(0, baseY - pad);
+            int maxY = Math.min(rh - bh, baseY + pad);
             for (int y = minY; y <= maxY; y++) {
                 float yScore = 0;
                 for (int k = 1; k < 8; k++) {
-                    yScore += fullRowDiff[clamp(Math.round(y + k * sq), 0, rh - 1)];
+                    yScore += fullRowDiff[clamp(Math.round(y + k * tileH), 0, rh - 1)];
                 }
-                if (yScore < bestScore * 0.45f) continue;
+                if (yScore > bestYScore) {
+                    bestYScore = yScore;
+                    bestY = y;
+                    bestH = bh;
+                }
+            }
+        }
 
-                int maxX = Math.min(rw - size, baseX + pad);
-                int minX = Math.max(0, baseX - pad);
-                for (int x = minX; x <= maxX; x++) {
-                    float xScore = 0;
-                    for (int k = 1; k < 8; k++) {
-                        xScore += fullColDiff[clamp(Math.round(x + k * sq), 0, rw - 1)];
-                    }
-                    float total = yScore + xScore;
-                    if (total > bestScore) {
-                        bestScore = total;
-                        bestX = x;
-                        bestY = y;
-                        bestSize = size;
-                    }
+        // 2. Independently refine (left, boardWidth) from 7 internal vertical lines (k=1..7)
+        int baseW = coarse.width();
+        int baseX = coarse.left - roiLeft;
+        int bestX = baseX, bestW = baseW;
+        float bestXScore = -1f;
+        int minW = Math.max(64, baseW - pad);
+        int maxW = Math.min(rw, baseW + pad);
+        for (int bw = minW; bw <= maxW; bw++) {
+            float tileW = bw / 8f;
+            int minX = Math.max(0, baseX - pad);
+            int maxX = Math.min(rw - bw, baseX + pad);
+            for (int x = minX; x <= maxX; x++) {
+                float xScore = 0;
+                for (int k = 1; k < 8; k++) {
+                    xScore += fullColDiff[clamp(Math.round(x + k * tileW), 0, rw - 1)];
+                }
+                if (xScore > bestXScore) {
+                    bestXScore = xScore;
+                    bestX = x;
+                    bestW = bw;
                 }
             }
         }
@@ -242,70 +255,53 @@ public class BoardDetector {
         return new Rect(
                 roiLeft + bestX,
                 roiTop + bestY,
-                roiLeft + bestX + bestSize,
-                roiTop + bestY + bestSize
+                roiLeft + bestX + bestW,
+                roiTop + bestY + bestH
         );
-    }
-
-    private static float sampleParity(int[] pixels, int w, int h, int x, int y, float sq) {
-        float evenSum = 0, oddSum = 0;
-        int evenCnt = 0, oddCnt = 0;
-        for (int r = 2; r <= 5; r++) {
-            for (int c = 0; c < 8; c++) {
-                int sx = clamp(Math.round(x + (c + 0.14f) * sq), 0, w - 1);
-                int sy = clamp(Math.round(y + (r + 0.14f) * sq), 0, h - 1);
-                int p = pixels[sy * w + sx];
-                float l = 0.299f * Color.red(p) + 0.587f * Color.green(p) + 0.114f * Color.blue(p);
-                if ((r + c) % 2 == 0) {
-                    evenSum += l;
-                    evenCnt++;
-                } else {
-                    oddSum += l;
-                    oddCnt++;
-                }
-            }
-        }
-        if (evenCnt == 0 || oddCnt == 0) return 0f;
-        return Math.abs(evenSum / evenCnt - oddSum / oddCnt);
     }
 
     private static boolean overlapsTooMuch(Rect ignore, int x, int y, int size) {
         if (ignore == null || ignore.isEmpty()) return false;
         Rect inter = new Rect();
         if (inter.setIntersect(ignore, new Rect(x, y, x + size, y + size))) {
-            return inter.width() * inter.height() > size * size * 0.30f;
+            return inter.width() * inter.height() > size * size * 0.25f;
         }
         return false;
     }
 
     /**
-     * Recognizes all 64 squares inside `boardRect`.
-     * If `forcedFlipped` is null, orientation is auto-detected from King/piece positions.
+     * Recognizes all 64 tiles inside `boardRect` using separate tileW and tileH.
+     * Marks `unclear = true` if any occupied square has low template confidence (< 0.42).
      */
     public static RecognizedBoard recognizeBoard(Bitmap bmp, Rect boardRect, Boolean forcedFlipped) {
         if (bmp == null || boardRect == null) return null;
         int left = Math.max(0, boardRect.left);
         int top = Math.max(0, boardRect.top);
-        int size = Math.min(boardRect.width(), Math.min(bmp.getWidth() - left, bmp.getHeight() - top));
-        if (size < 80) return null;
+        int bw = Math.min(boardRect.width(), bmp.getWidth() - left);
+        int bh = Math.min(boardRect.height(), bmp.getHeight() - top);
+        if (bw < 80 || bh < 80) return null;
 
-        int[] pixels = new int[size * size];
-        bmp.getPixels(pixels, 0, size, left, top, size, size);
-        float sq = size / 8f;
+        int[] pixels = new int[bw * bh];
+        bmp.getPixels(pixels, 0, bw, left, top, bw, bh);
+        float tileW = bw / 8f;
+        float tileH = bh / 8f;
 
         char[][] grid = new char[8][8];
         float totalConf = 0f;
+        float minConf = 1f;
         int pieceCount = 0;
+        boolean anyUnclear = false;
         float[] patch = new float[256];
 
         for (int gr = 0; gr < 8; gr++) {
             for (int gc = 0; gc < 8; gc++) {
+                // Sample 4 outer corners (7% inset) for local tile background (works on highlighted tiles!)
                 int[] cornerR = new int[4], cornerG = new int[4], cornerB = new int[4];
                 float[][] offsets = {{0.07f, 0.07f}, {0.93f, 0.07f}, {0.07f, 0.93f}, {0.93f, 0.93f}};
                 for (int i = 0; i < 4; i++) {
-                    int cx = clamp(Math.round((gc + offsets[i][0]) * sq), 0, size - 1);
-                    int cy = clamp(Math.round((gr + offsets[i][1]) * sq), 0, size - 1);
-                    int c = pixels[cy * size + cx];
+                    int cx = clamp(Math.round((gc + offsets[i][0]) * tileW), 0, bw - 1);
+                    int cy = clamp(Math.round((gr + offsets[i][1]) * tileH), 0, bh - 1);
+                    int c = pixels[cy * bw + cx];
                     cornerR[i] = Color.red(c);
                     cornerG[i] = Color.green(c);
                     cornerB[i] = Color.blue(c);
@@ -321,11 +317,11 @@ public class BoardDetector {
                 int bright = 0, dark = 0;
                 for (int py = 0; py < 16; py++) {
                     float fy = (py + 0.5f) / 16f;
-                    int sy = clamp(Math.round((gr + 0.12f + 0.76f * fy) * sq), 0, size - 1);
+                    int sy = clamp(Math.round((gr + 0.12f + 0.76f * fy) * tileH), 0, bh - 1);
                     for (int px = 0; px < 16; px++) {
                         float fx = (px + 0.5f) / 16f;
-                        int sx = clamp(Math.round((gc + 0.12f + 0.76f * fx) * sq), 0, size - 1);
-                        int c = pixels[sy * size + sx];
+                        int sx = clamp(Math.round((gc + 0.12f + 0.76f * fx) * tileW), 0, bw - 1);
+                        int c = pixels[sy * bw + sx];
                         int pr = Color.red(c), pg = Color.green(c), pb = Color.blue(c);
                         float dist = (float) Math.sqrt((pr - bgR) * (pr - bgR)
                                 + (pg - bgG) * (pg - bgG)
@@ -361,11 +357,13 @@ public class BoardDetector {
                     }
                 }
 
-                if (bestNcc < 0.25f) {
-                    grid[gr][gc] = '.';
+                if (bestNcc < 0.42f) {
+                    anyUnclear = true;
+                    grid[gr][gc] = '?';
                 } else {
                     grid[gr][gc] = bestChar;
                     totalConf += bestNcc;
+                    if (bestNcc < minConf) minConf = bestNcc;
                     pieceCount++;
                 }
             }
@@ -375,7 +373,9 @@ public class BoardDetector {
 
         RecognizedBoard result = new RecognizedBoard();
         result.flipped = flipped;
+        result.unclear = anyUnclear || pieceCount == 0;
         result.avgConfidence = pieceCount > 0 ? totalConf / pieceCount : 0f;
+        result.minPieceConfidence = pieceCount > 0 ? minConf : 0f;
         for (int gr = 0; gr < 8; gr++) {
             for (int gc = 0; gc < 8; gc++) {
                 int r = flipped ? 7 - gr : gr;
@@ -388,7 +388,7 @@ public class BoardDetector {
     }
 
     /**
-     * Rejects illegal positions (missing/duplicate kings, pawns on rank 1/8, adjacent kings, >16 pieces).
+     * Rejects illegal positions (unclear squares, missing/duplicate kings, pawns on rank 1/8, adjacent kings, >16 pieces).
      */
     public static boolean isLegalPosition(char[][] board) {
         if (board == null || board.length != 8) return false;
@@ -399,6 +399,7 @@ public class BoardDetector {
             for (int c = 0; c < 8; c++) {
                 char p = board[r][c];
                 if (p == '.') continue;
+                if (p == '?' || "pnbrqkPNBRQK".indexOf(p) < 0) return false;
                 if (Character.isUpperCase(p)) {
                     wCount++;
                     if (p == 'K') { wk++; wkR = r; wkC = c; }
@@ -456,7 +457,7 @@ public class BoardDetector {
         for (int r = 0; r < 8; r++) {
             for (int c = 0; c < 8; c++) {
                 char p = grid[r][c];
-                if (p == '.') continue;
+                if (p == '.' || p == '?') continue;
                 if (p == 'K') whiteKingRow = r;
                 else if (p == 'k') blackKingRow = r;
                 if (Character.isUpperCase(p)) {

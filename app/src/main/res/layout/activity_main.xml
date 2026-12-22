@@ -147,9 +147,21 @@
                 android:id="@+id/btn_flip"
                 android:layout_width="0dp"
                 android:layout_height="40dp"
-                android:layout_weight="1"
+                android:layout_weight="0.9"
                 android:backgroundTint="#242830"
                 android:text="Flip"
+                android:textAllCaps="false"
+                android:textColor="#F1F3F5"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btn_turn"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_marginLeft="6dp"
+                android:layout_weight="1.1"
+                android:backgroundTint="#242830"
+                android:text="Turn: W"
                 android:textAllCaps="false"
                 android:textColor="#F1F3F5"
                 android:textSize="12sp" />

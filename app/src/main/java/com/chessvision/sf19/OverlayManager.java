@@ -147,9 +147,19 @@ public class OverlayManager {
             evalView.setTextColor(Color.parseColor("#F7FAFC"));
         }
         if (bestMove != null && !bestMove.isEmpty()) {
-            moveView.setText("Best: " + bestMove);
+            moveView.setText(bestMove);
         }
         statusView.setText("d" + depth);
+    }
+
+    public void clearAndShowStatus(String text) {
+        if (!showing || rootView == null) return;
+        evalView.setText("--");
+        GradientDrawable bg = (GradientDrawable) evalView.getBackground();
+        bg.setColor(Color.parseColor("#2D3748"));
+        evalView.setTextColor(Color.parseColor("#CBD5E0"));
+        moveView.setText(text);
+        statusView.setText("");
     }
 
     public void setStatusText(String text) {

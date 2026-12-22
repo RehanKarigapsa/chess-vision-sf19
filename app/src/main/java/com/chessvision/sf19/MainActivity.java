@@ -41,7 +41,7 @@ public class MainActivity extends Activity implements StockfishEngine.Listener {
     private final ChessGame game = new ChessGame();
     private StockfishEngine engine;
 
-    private Button btnScreenShare, btnToggleDebug;
+    private Button btnScreenShare, btnToggleDebug, btnTurn;
     private Spinner spinnerMode, spinnerDepth;
     private TextView txtAppTitle, txtEngineStatus, txtCaptureStatus, txtEval, txtDepth, txtPvLines, txtHistory;
     private TextView txtDebugInfo, txtDebugFen;
@@ -52,6 +52,7 @@ public class MainActivity extends Activity implements StockfishEngine.Listener {
     private boolean isSharing = false;
     private boolean currentFlipped = false;
     private String detectedFen = null;
+    private final java.util.List<String> readableMoves = new java.util.ArrayList<>();
     private final Map<Integer, StockfishEngine.AnalysisLine> pvMap = new HashMap<>();
 
     private final BroadcastReceiver serviceReceiver = new BroadcastReceiver() {
@@ -62,14 +63,24 @@ public class MainActivity extends Activity implements StockfishEngine.Listener {
                 String fen = intent.getStringExtra(ScreenAnalyzerService.EXTRA_FEN);
                 boolean flipped = intent.getBooleanExtra(ScreenAnalyzerService.EXTRA_FLIPPED, currentFlipped);
                 String debugInfo = intent.getStringExtra(ScreenAnalyzerService.EXTRA_DEBUG_INFO);
+                java.util.ArrayList<String> hist = intent.getStringArrayListExtra(ScreenAnalyzerService.EXTRA_READABLE_HISTORY);
                 if (fen != null && game.loadFen(fen)) {
                     currentFlipped = flipped;
                     detectedFen = fen;
+                    readableMoves.clear();
+                    if (hist != null) readableMoves.addAll(hist);
                     onScreenBoardUpdated();
                     txtDebugFen.setText("FEN: " + fen);
                     if (debugInfo != null) txtDebugInfo.setText(debugInfo);
                     refreshDebugState();
                 }
+            } else if (ScreenAnalyzerService.BROADCAST_CLEAR.equals(action)) {
+                String reason = intent.getStringExtra(ScreenAnalyzerService.EXTRA_REASON);
+                if (engine != null) engine.stopAnalysis();
+                pvMap.clear();
+                txtEval.setText("--");
+                txtDepth.setText("d0");
+                txtPvLines.setText(reason != null ? reason : "Analyzing…");
             } else if (ScreenAnalyzerService.BROADCAST_STATUS.equals(action)) {
                 String status = intent.getStringExtra(ScreenAnalyzerService.EXTRA_STATUS);
                 boolean running = intent.getBooleanExtra(ScreenAnalyzerService.EXTRA_RUNNING, false);
@@ -96,6 +107,7 @@ public class MainActivity extends Activity implements StockfishEngine.Listener {
 
         btnScreenShare = findViewById(R.id.btn_screen_share);
         btnToggleDebug = findViewById(R.id.btn_toggle_debug);
+        btnTurn = findViewById(R.id.btn_turn);
         spinnerMode = findViewById(R.id.spinner_mode);
         spinnerDepth = findViewById(R.id.spinner_depth);
         txtAppTitle = findViewById(R.id.txt_app_title);
@@ -247,6 +259,19 @@ public class MainActivity extends Activity implements StockfishEngine.Listener {
             Toast.makeText(this, currentFlipped ? "Orientation: Black bottom" : "Orientation: White bottom", Toast.LENGTH_SHORT).show();
         });
 
+        btnTurn.setOnClickListener(v -> {
+            if (isSharing) {
+                Intent i = new Intent(this, ScreenAnalyzerService.class);
+                i.setAction(ScreenAnalyzerService.ACTION_TOGGLE_TURN);
+                startService(i);
+            } else if (detectedFen != null) {
+                game.toggleTurn();
+                detectedFen = game.getFen();
+                onScreenBoardUpdated();
+                txtDebugFen.setText("FEN: " + detectedFen);
+            }
+        });
+
         findViewById(R.id.btn_reset).setOnClickListener(v -> {
             detectedFen = null;
             pvMap.clear();
@@ -354,6 +379,7 @@ public class MainActivity extends Activity implements StockfishEngine.Listener {
     }
 
     private void onScreenBoardUpdated() {
+        btnTurn.setText(game.isWhiteTurn() ? "Turn: W" : "Turn: B");
         updateMoveHistory();
         pvMap.clear();
         txtPvLines.setText("Analyzing screen board…");
@@ -367,18 +393,15 @@ public class MainActivity extends Activity implements StockfishEngine.Listener {
     }
 
     private void updateMoveHistory() {
-        List<String> sans = game.getSanHistory();
-        if (sans.isEmpty()) {
-            txtHistory.setText(detectedFen != null ? "Synced mid-game position." : "No screen moves detected yet.");
+        if (readableMoves.isEmpty()) {
+            txtHistory.setText(detectedFen != null ? "Synced position (no moves recorded yet)." : "No screen moves detected yet.");
             return;
         }
         StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < sans.size(); i += 2) {
-            sb.append((i / 2) + 1).append(". ").append(sans.get(i));
-            if (i + 1 < sans.size()) {
-                sb.append("  ").append(sans.get(i + 1));
-            }
-            sb.append("\n");
+        for (int i = 0; i < readableMoves.size(); i++) {
+            int moveNum = (i / 2) + 1;
+            String side = (i % 2 == 0) ? "W" : "B";
+            sb.append(moveNum).append(side).append(". ").append(readableMoves.get(i)).append("\n");
         }
         txtHistory.setText(sb.toString().trim());
     }
@@ -422,12 +445,13 @@ public class MainActivity extends Activity implements StockfishEngine.Listener {
             txtEval.setTextColor(Color.parseColor(whiteAdv ? "#141619" : "#F7FAFC"));
             evalProgress.setProgress(progress);
 
+            String readableBest = game.formatReadableUci(line.bestMoveUci);
             if (isSharing) {
                 Intent ov = new Intent(this, ScreenAnalyzerService.class);
                 ov.setAction(ScreenAnalyzerService.ACTION_OVERLAY_UPDATE);
                 ov.putExtra(ScreenAnalyzerService.EXTRA_EVAL_TEXT, evalText);
                 ov.putExtra(ScreenAnalyzerService.EXTRA_WHITE_ADV, whiteAdv);
-                ov.putExtra(ScreenAnalyzerService.EXTRA_BEST_MOVE, line.bestMoveUci);
+                ov.putExtra(ScreenAnalyzerService.EXTRA_BEST_MOVE, readableBest);
                 ov.putExtra(ScreenAnalyzerService.EXTRA_DEPTH, line.depth);
                 startService(ov);
             }
@@ -440,14 +464,15 @@ public class MainActivity extends Activity implements StockfishEngine.Listener {
             String sc = l.scoreMate != null
                     ? ((l.scoreMate > 0 ? "+M" : "-M") + Math.abs(l.scoreMate))
                     : String.format(Locale.US, "%+.2f", (l.scoreCp != null ? l.scoreCp : 0) / 100.0);
-            sb.append(k).append(") [").append(sc).append("] ").append(l.pv).append("\n");
+            String readablePv = game.formatReadablePv(l.pv);
+            sb.append(k).append(") [").append(sc).append("] ").append(readablePv).append("\n");
         }
         if (sb.length() > 0) txtPvLines.setText(sb.toString().trim());
     }
 
     @Override
     public void onBestMove(String bestMoveUci) {
-        // Best move is already shown on the floating bar and PV lines
+        // Best move is already shown in readable form on the floating bar and PV lines
     }
 
     @Override
@@ -456,6 +481,7 @@ public class MainActivity extends Activity implements StockfishEngine.Listener {
         IntentFilter filter = new IntentFilter();
         filter.addAction(ScreenAnalyzerService.BROADCAST_POSITION);
         filter.addAction(ScreenAnalyzerService.BROADCAST_STATUS);
+        filter.addAction(ScreenAnalyzerService.BROADCAST_CLEAR);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(serviceReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
         } else {

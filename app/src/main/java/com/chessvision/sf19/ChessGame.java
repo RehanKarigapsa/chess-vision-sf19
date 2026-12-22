@@ -60,6 +60,7 @@ public class ChessGame {
     private int halfMove = 0, fullMove = 1;
     private final Stack<StateSnapshot> history = new Stack<>();
     private final List<String> sanHistory = new ArrayList<>();
+    private final List<String> readableHistory = new ArrayList<>();
     private Move lastMove = null;
 
     public ChessGame() {
@@ -134,6 +135,7 @@ public class ChessGame {
         fullMove = parts.length > 5 ? safeParseInt(parts[5], 1) : 1;
         history.clear();
         sanHistory.clear();
+        readableHistory.clear();
         lastMove = null;
         return true;
     }
@@ -194,6 +196,16 @@ public class ChessGame {
         return new ArrayList<>(sanHistory);
     }
 
+    public List<String> getReadableHistory() {
+        return new ArrayList<>(readableHistory);
+    }
+
+    public void toggleTurn() {
+        whiteTurn = !whiteTurn;
+        epRow = -1;
+        epCol = -1;
+    }
+
     public static boolean isWhitePiece(char p) {
         return p >= 'A' && p <= 'Z';
     }
@@ -228,6 +240,7 @@ public class ChessGame {
 
     public boolean makeMove(Move m) {
         String san = formatSan(m);
+        String readableBase = formatReadableMoveBase(m);
         StateSnapshot snap = captureSnapshot();
         snap.lastSan = san;
         snap.lastMove = lastMove;
@@ -236,9 +249,12 @@ public class ChessGame {
         applyMoveRaw(m);
         lastMove = m;
         if (isKingInCheck(whiteTurn)) {
-            san += getLegalMoves().isEmpty() ? "#" : "+";
+            boolean mate = getLegalMoves().isEmpty();
+            san += mate ? "#" : "+";
+            readableBase += mate ? ", checkmate" : ", check";
         }
         sanHistory.add(san);
+        readableHistory.add(readableBase);
         return true;
     }
 
@@ -248,7 +264,73 @@ public class ChessGame {
         restoreSnapshot(snap);
         lastMove = snap.lastMove;
         if (!sanHistory.isEmpty()) sanHistory.remove(sanHistory.size() - 1);
+        if (!readableHistory.isEmpty()) readableHistory.remove(readableHistory.size() - 1);
         return true;
+    }
+
+    private String formatReadableMoveBase(Move m) {
+        if (m.isCastleKing) return "Castle kingside";
+        if (m.isCastleQueen) return "Castle queenside";
+        char piece = Character.toLowerCase(board[m.fromRow][m.fromCol]);
+        boolean isCapture = board[m.toRow][m.toCol] != '.' || m.isEnPassant;
+        String pieceName = pieceWord(piece);
+        String target = sqName(m.toRow, m.toCol);
+        String text = pieceName + (isCapture ? " takes " : " to ") + target;
+        if (m.promotion != '\0') {
+            text += ", promote to " + pieceWord(Character.toLowerCase(m.promotion));
+        }
+        return text;
+    }
+
+    public String formatReadableUci(String uci) {
+        if (uci == null || uci.length() < 4) return "";
+        for (Move m : getLegalMoves()) {
+            if (m.toUci().equalsIgnoreCase(uci)) {
+                String base = formatReadableMoveBase(m);
+                StateSnapshot snap = captureSnapshot();
+                applyMoveRaw(m);
+                if (isKingInCheck(whiteTurn)) {
+                    base += getLegalMoves().isEmpty() ? ", checkmate" : ", check";
+                }
+                restoreSnapshot(snap);
+                return base;
+            }
+        }
+        // Fallback if move not found in current legal list
+        int[] from = parseSq(uci.substring(0, 2));
+        if (from != null) {
+            char p = Character.toLowerCase(board[from[0]][from[1]]);
+            if (p != '.') return pieceWord(p) + " to " + uci.substring(2, 4);
+        }
+        return "";
+    }
+
+    public String formatReadablePv(String pvUci) {
+        if (pvUci == null || pvUci.trim().isEmpty()) return "";
+        String[] moves = pvUci.trim().split("\\s+");
+        ChessGame sim = new ChessGame();
+        sim.loadFen(getFen());
+        StringBuilder sb = new StringBuilder();
+        int limit = Math.min(4, moves.length);
+        for (int i = 0; i < limit; i++) {
+            String r = sim.formatReadableUci(moves[i]);
+            if (r.isEmpty()) break;
+            if (sb.length() > 0) sb.append(" -> ");
+            sb.append(r);
+            if (!sim.makeUciMove(moves[i])) break;
+        }
+        return sb.toString();
+    }
+
+    private static String pieceWord(char lower) {
+        switch (lower) {
+            case 'k': return "King";
+            case 'q': return "Queen";
+            case 'r': return "Rook";
+            case 'b': return "Bishop";
+            case 'n': return "Knight";
+            default: return "Pawn";
+        }
     }
 
     private StateSnapshot captureSnapshot() {
@@ -595,6 +677,7 @@ public class ChessGame {
         this.epCol = -1;
         this.history.clear();
         this.sanHistory.clear();
+        this.readableHistory.clear();
         this.lastMove = null;
         return 2;
     }
