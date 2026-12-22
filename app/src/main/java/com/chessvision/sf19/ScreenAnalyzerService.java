@@ -50,6 +50,7 @@ public class ScreenAnalyzerService extends Service {
     public static final String ACTION_SET_MANUAL_RECT = "com.chessvision.sf19.ACTION_SET_MANUAL_RECT";
     public static final String ACTION_CLEAR_MANUAL_RECT = "com.chessvision.sf19.ACTION_CLEAR_MANUAL_RECT";
     public static final String ACTION_TOGGLE_TURN = "com.chessvision.sf19.ACTION_TOGGLE_TURN";
+    public static final String ACTION_FORCE_ANALYZE = "com.chessvision.sf19.ACTION_FORCE_ANALYZE";
 
     public static final String BROADCAST_POSITION = "com.chessvision.sf19.BROADCAST_POSITION";
     public static final String BROADCAST_STATUS = "com.chessvision.sf19.BROADCAST_STATUS";
@@ -73,6 +74,7 @@ public class ScreenAnalyzerService extends Service {
     public static final String EXTRA_NORM_TOP = "normTop";
     public static final String EXTRA_NORM_RIGHT = "normRight";
     public static final String EXTRA_NORM_BOTTOM = "normBottom";
+    public static final String EXTRA_NORM_TILES = "normTiles";
 
     private static final String CHANNEL_ID = "sf19_screen_capture";
     private static final int NOTIF_ID = 1901;
@@ -89,6 +91,7 @@ public class ScreenAnalyzerService extends Service {
     private final ChessGame game = new ChessGame();
     private Rect boardRect = null;
     private float[] manualNormRect = null;
+    private float[] manualTileRects = null;
     private Boolean flippedOverride = null; // null = auto-detect orientation
     private volatile boolean running = false;
     private volatile boolean appInForeground = false;
@@ -126,29 +129,61 @@ public class ScreenAnalyzerService extends Service {
         }
 
         if (ACTION_SET_MANUAL_RECT.equals(action)) {
-            float l = intent.getFloatExtra(EXTRA_NORM_LEFT, -1f);
-            float t = intent.getFloatExtra(EXTRA_NORM_TOP, -1f);
-            float r = intent.getFloatExtra(EXTRA_NORM_RIGHT, -1f);
-            float b = intent.getFloatExtra(EXTRA_NORM_BOTTOM, -1f);
-            if (l >= 0 && t >= 0 && r > l && b > t) {
-                manualNormRect = new float[]{l, t, r, b};
+            float[] tiles = intent.getFloatArrayExtra(EXTRA_NORM_TILES);
+            if (tiles != null && tiles.length == 256) {
+                manualTileRects = tiles;
+                manualNormRect = null;
+                float minL = 1f, minT = 1f, maxR = 0f, maxB = 0f;
+                for (int i = 0; i < 256; i += 4) {
+                    if (tiles[i] < minL) minL = tiles[i];
+                    if (tiles[i + 1] < minT) minT = tiles[i + 1];
+                    if (tiles[i + 2] > maxR) maxR = tiles[i + 2];
+                    if (tiles[i + 3] > maxB) maxB = tiles[i + 3];
+                }
                 boardRect = new Rect(
-                        Math.round(l * captureWidth),
-                        Math.round(t * captureHeight),
-                        Math.round(r * captureWidth),
-                        Math.round(b * captureHeight)
+                        Math.round(minL * captureWidth),
+                        Math.round(minT * captureHeight),
+                        Math.round(maxR * captureWidth),
+                        Math.round(maxB * captureHeight)
                 );
                 lastCommittedPlacement = "";
                 pendingPlacement = "";
-                emitStatus("Manual board region calibrated", running);
+                emitStatus("64 independent tiles calibrated", running);
+            } else {
+                float l = intent.getFloatExtra(EXTRA_NORM_LEFT, -1f);
+                float t = intent.getFloatExtra(EXTRA_NORM_TOP, -1f);
+                float r = intent.getFloatExtra(EXTRA_NORM_RIGHT, -1f);
+                float b = intent.getFloatExtra(EXTRA_NORM_BOTTOM, -1f);
+                if (l >= 0 && t >= 0 && r > l && b > t) {
+                    manualNormRect = new float[]{l, t, r, b};
+                    manualTileRects = null;
+                    boardRect = new Rect(
+                            Math.round(l * captureWidth),
+                            Math.round(t * captureHeight),
+                            Math.round(r * captureWidth),
+                            Math.round(b * captureHeight)
+                    );
+                    lastCommittedPlacement = "";
+                    pendingPlacement = "";
+                    emitStatus("Manual board region calibrated", running);
+                }
             }
             return START_STICKY;
         }
 
         if (ACTION_CLEAR_MANUAL_RECT.equals(action)) {
             manualNormRect = null;
+            manualTileRects = null;
             boardRect = null;
             pendingPlacement = "";
+            return START_STICKY;
+        }
+
+        if (ACTION_FORCE_ANALYZE.equals(action)) {
+            lastCommittedPlacement = "";
+            pendingPlacement = "";
+            mainHandler.post(() -> overlayManager.clearAndShowStatus("Analyzing…"));
+            emitClear("Analyzing…");
             return START_STICKY;
         }
 
@@ -332,20 +367,24 @@ public class ScreenAnalyzerService extends Service {
 
         Rect ignoreOverlay = overlayManager.getOverlayRect(captureScale);
 
-        if (manualNormRect != null) {
-            boardRect = new Rect(
-                    Math.round(manualNormRect[0] * bmp.getWidth()),
-                    Math.round(manualNormRect[1] * bmp.getHeight()),
-                    Math.round(manualNormRect[2] * bmp.getWidth()),
-                    Math.round(manualNormRect[3] * bmp.getHeight())
-            );
-        } else if (boardRect == null) {
-            Rect detected = BoardDetector.autoDetectBoard(bmp, ignoreOverlay);
-            if (detected == null) return;
-            boardRect = detected;
+        BoardDetector.RecognizedBoard rec;
+        if (manualTileRects != null) {
+            rec = BoardDetector.recognizeBoardWithTileRects(bmp, manualTileRects, flippedOverride);
+        } else {
+            if (manualNormRect != null) {
+                boardRect = new Rect(
+                        Math.round(manualNormRect[0] * bmp.getWidth()),
+                        Math.round(manualNormRect[1] * bmp.getHeight()),
+                        Math.round(manualNormRect[2] * bmp.getWidth()),
+                        Math.round(manualNormRect[3] * bmp.getHeight())
+                );
+            } else if (boardRect == null) {
+                Rect detected = BoardDetector.autoDetectBoard(bmp, ignoreOverlay);
+                if (detected == null) return;
+                boardRect = detected;
+            }
+            rec = BoardDetector.recognizeBoard(bmp, boardRect, flippedOverride);
         }
-
-        BoardDetector.RecognizedBoard rec = BoardDetector.recognizeBoard(bmp, boardRect, flippedOverride);
         if (rec == null || rec.unclear || !BoardDetector.isLegalPosition(rec.board)) {
             if (rec == null && manualNormRect == null) boardRect = null;
             pendingPlacement = "";

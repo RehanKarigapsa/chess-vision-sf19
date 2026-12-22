@@ -288,6 +288,8 @@ public class MainActivity extends Activity implements StockfishEngine.Listener {
         findViewById(R.id.btn_calibrate).setOnClickListener(v -> showCalibrationDialog());
     }
 
+    private float[] savedTileRects = null;
+
     private void showCalibrationDialog() {
         File f = new File(getCacheDir(), "last_screen.jpg");
         if (!f.exists()) {
@@ -300,27 +302,82 @@ public class MainActivity extends Activity implements StockfishEngine.Listener {
             return;
         }
 
-        CalibrationView calView = new CalibrationView(this, bmp);
-        int heightPx = Math.round(getResources().getDisplayMetrics().heightPixels * 0.62f);
+        android.widget.LinearLayout container = new android.widget.LinearLayout(this);
+        container.setOrientation(android.widget.LinearLayout.VERTICAL);
+        container.setPadding(16, 12, 16, 8);
+        container.setBackgroundColor(Color.parseColor("#141619"));
+
+        TextView tileInfo = new TextView(this);
+        tileInfo.setText("Tap any tile to move/resize independently");
+        tileInfo.setTextColor(Color.parseColor("#F6E05E"));
+        tileInfo.setTextSize(12f);
+        tileInfo.setTypeface(android.graphics.Typeface.MONOSPACE);
+        tileInfo.setPadding(0, 0, 0, 8);
+
+        android.widget.LinearLayout bar = new android.widget.LinearLayout(this);
+        bar.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        bar.setPadding(0, 0, 0, 8);
+
+        final CalibrationView calView = new CalibrationView(this, bmp, savedTileRects, currentFlipped);
+        int heightPx = Math.round(getResources().getDisplayMetrics().heightPixels * 0.56f);
         calView.setMinimumHeight(heightPx);
 
+        calView.setOnTileSelectedListener((r, c, coord, norm) ->
+                tileInfo.setText(String.format(Locale.US, "Tile %s · pos=(%.2f,%.2f) size=%.2fx%.2f",
+                        coord, norm.left, norm.top, norm.width(), norm.height())));
+
+        final boolean[] wholeMode = {false};
+        Button btnMode = new Button(this);
+        btnMode.setText("Mode: Single Tile");
+        btnMode.setAllCaps(false);
+        btnMode.setTextSize(11f);
+        btnMode.setOnClickListener(v -> {
+            wholeMode[0] = !wholeMode[0];
+            calView.setWholeGridMode(wholeMode[0]);
+            btnMode.setText(wholeMode[0] ? "Mode: Whole Grid" : "Mode: Single Tile");
+        });
+
+        Button btnFill = new Button(this);
+        btnFill.setText("Fill Screen");
+        btnFill.setAllCaps(false);
+        btnFill.setTextSize(11f);
+        btnFill.setOnClickListener(v -> calView.fillWholeScreen());
+
+        Button btnMinus = new Button(this);
+        btnMinus.setText("−");
+        btnMinus.setTextSize(12f);
+        btnMinus.setOnClickListener(v -> calView.nudgeSelectedSize(-6f));
+
+        Button btnPlus = new Button(this);
+        btnPlus.setText("+");
+        btnPlus.setTextSize(12f);
+        btnPlus.setOnClickListener(v -> calView.nudgeSelectedSize(6f));
+
+        bar.addView(btnMode);
+        bar.addView(btnFill);
+        bar.addView(btnMinus);
+        bar.addView(btnPlus);
+
+        container.addView(tileInfo);
+        container.addView(bar);
+        container.addView(calView);
+
         new AlertDialog.Builder(this)
-                .setTitle("Drag Box Over Chessboard")
-                .setView(calView)
-                .setPositiveButton("Apply Box", (d, w) -> {
-                    float[] norm = calView.getNormalizedRect();
-                    if (norm != null) {
+                .setTitle("Calibrate Screen Grid (64 Tiles)")
+                .setView(container)
+                .setPositiveButton("Apply 64 Tiles", (d, w) -> {
+                    float[] tiles = calView.getNormalizedTileRects();
+                    if (tiles != null) {
+                        savedTileRects = tiles;
                         Intent i = new Intent(this, ScreenAnalyzerService.class);
                         i.setAction(ScreenAnalyzerService.ACTION_SET_MANUAL_RECT);
-                        i.putExtra(ScreenAnalyzerService.EXTRA_NORM_LEFT, norm[0]);
-                        i.putExtra(ScreenAnalyzerService.EXTRA_NORM_TOP, norm[1]);
-                        i.putExtra(ScreenAnalyzerService.EXTRA_NORM_RIGHT, norm[2]);
-                        i.putExtra(ScreenAnalyzerService.EXTRA_NORM_BOTTOM, norm[3]);
+                        i.putExtra(ScreenAnalyzerService.EXTRA_NORM_TILES, tiles);
                         startService(i);
-                        Toast.makeText(this, "Manual board calibration applied", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, "64 independent tiles applied", Toast.LENGTH_SHORT).show();
                     }
                 })
                 .setNeutralButton("Auto-Detect", (d, w) -> {
+                    savedTileRects = null;
                     Intent i = new Intent(this, ScreenAnalyzerService.class);
                     i.setAction(ScreenAnalyzerService.ACTION_CLEAR_MANUAL_RECT);
                     startService(i);

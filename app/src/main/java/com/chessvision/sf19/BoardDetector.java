@@ -292,85 +292,139 @@ public class BoardDetector {
         int pieceCount = 0;
         boolean anyUnclear = false;
         float[] patch = new float[256];
+        float[] confOut = new float[1];
 
         for (int gr = 0; gr < 8; gr++) {
             for (int gc = 0; gc < 8; gc++) {
-                // Sample 4 outer corners (7% inset) for local tile background (works on highlighted tiles!)
-                int[] cornerR = new int[4], cornerG = new int[4], cornerB = new int[4];
-                float[][] offsets = {{0.07f, 0.07f}, {0.93f, 0.07f}, {0.07f, 0.93f}, {0.93f, 0.93f}};
-                for (int i = 0; i < 4; i++) {
-                    int cx = clamp(Math.round((gc + offsets[i][0]) * tileW), 0, bw - 1);
-                    int cy = clamp(Math.round((gr + offsets[i][1]) * tileH), 0, bh - 1);
-                    int c = pixels[cy * bw + cx];
-                    cornerR[i] = Color.red(c);
-                    cornerG[i] = Color.green(c);
-                    cornerB[i] = Color.blue(c);
-                }
-                Arrays.sort(cornerR);
-                Arrays.sort(cornerG);
-                Arrays.sort(cornerB);
-                int bgR = (cornerR[1] + cornerR[2]) / 2;
-                int bgG = (cornerG[1] + cornerG[2]) / 2;
-                int bgB = (cornerB[1] + cornerB[2]) / 2;
-
-                float fillSum = 0f;
-                int bright = 0, dark = 0;
-                for (int py = 0; py < 16; py++) {
-                    float fy = (py + 0.5f) / 16f;
-                    int sy = clamp(Math.round((gr + 0.12f + 0.76f * fy) * tileH), 0, bh - 1);
-                    for (int px = 0; px < 16; px++) {
-                        float fx = (px + 0.5f) / 16f;
-                        int sx = clamp(Math.round((gc + 0.12f + 0.76f * fx) * tileW), 0, bw - 1);
-                        int c = pixels[sy * bw + sx];
-                        int pr = Color.red(c), pg = Color.green(c), pb = Color.blue(c);
-                        float dist = (float) Math.sqrt((pr - bgR) * (pr - bgR)
-                                + (pg - bgG) * (pg - bgG)
-                                + (pb - bgB) * (pb - bgB));
-                        float val = Math.min(1f, Math.max(0f, (dist - 18f) / 45f));
-                        patch[py * 16 + px] = val;
-                        fillSum += val;
-                        if (val > 0.4f) {
-                            float lum = 0.299f * pr + 0.587f * pg + 0.114f * pb;
-                            if (lum > 185f) bright++;
-                            else if (lum < 115f) dark++;
-                        }
-                    }
-                }
-
-                float fill = fillSum / 256f;
-                if (fill < 0.08f) {
-                    grid[gr][gc] = '.';
-                    continue;
-                }
-
-                boolean isWhite = bright > dark * 0.7f;
-                int startIdx = isWhite ? 0 : 6;
-                int endIdx = isWhite ? 6 : 12;
-
-                char bestChar = '.';
-                float bestNcc = -1f;
-                for (int t = startIdx; t < endIdx; t++) {
-                    float score = ncc(patch, PieceTemplates.TEMPLATES[t]);
-                    if (score > bestNcc) {
-                        bestNcc = score;
-                        bestChar = PieceTemplates.PIECE_CHARS[t];
-                    }
-                }
-
-                if (bestNcc < 0.42f) {
+                char ch = classifyTile(pixels, bw, bh, gc * tileW, gr * tileH, tileW, tileH, patch, confOut);
+                grid[gr][gc] = ch;
+                if (ch == '?') {
                     anyUnclear = true;
-                    grid[gr][gc] = '?';
-                } else {
-                    grid[gr][gc] = bestChar;
-                    totalConf += bestNcc;
-                    if (bestNcc < minConf) minConf = bestNcc;
+                } else if (ch != '.') {
+                    totalConf += confOut[0];
+                    if (confOut[0] < minConf) minConf = confOut[0];
                     pieceCount++;
                 }
             }
         }
 
-        boolean flipped = forcedFlipped != null ? forcedFlipped : inferFlipped(grid);
+        return buildRecognizedBoard(grid, forcedFlipped, anyUnclear, totalConf, minConf, pieceCount);
+    }
 
+    /**
+     * Recognizes 64 independent tiles defined by 256 normalized [l, t, r, b] floats.
+     */
+    public static RecognizedBoard recognizeBoardWithTileRects(Bitmap bmp, float[] normTiles, Boolean forcedFlipped) {
+        if (bmp == null || normTiles == null || normTiles.length != 256) return null;
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int[] pixels = new int[w * h];
+        bmp.getPixels(pixels, 0, w, 0, 0, w, h);
+
+        char[][] grid = new char[8][8];
+        float totalConf = 0f;
+        float minConf = 1f;
+        int pieceCount = 0;
+        boolean anyUnclear = false;
+        float[] patch = new float[256];
+        float[] confOut = new float[1];
+
+        int idx = 0;
+        for (int gr = 0; gr < 8; gr++) {
+            for (int gc = 0; gc < 8; gc++) {
+                float x0 = normTiles[idx++] * w;
+                float y0 = normTiles[idx++] * h;
+                float x1 = normTiles[idx++] * w;
+                float y1 = normTiles[idx++] * h;
+                float tw = Math.max(8f, x1 - x0);
+                float th = Math.max(8f, y1 - y0);
+                char ch = classifyTile(pixels, w, h, x0, y0, tw, th, patch, confOut);
+                grid[gr][gc] = ch;
+                if (ch == '?') {
+                    anyUnclear = true;
+                } else if (ch != '.') {
+                    totalConf += confOut[0];
+                    if (confOut[0] < minConf) minConf = confOut[0];
+                    pieceCount++;
+                }
+            }
+        }
+
+        return buildRecognizedBoard(grid, forcedFlipped, anyUnclear, totalConf, minConf, pieceCount);
+    }
+
+    private static char classifyTile(
+            int[] pixels, int strideW, int maxH,
+            float tileLeft, float tileTop, float tileW, float tileH,
+            float[] patch, float[] confOut) {
+
+        int[] cornerR = new int[4], cornerG = new int[4], cornerB = new int[4];
+        float[][] offsets = {{0.07f, 0.07f}, {0.93f, 0.07f}, {0.07f, 0.93f}, {0.93f, 0.93f}};
+        for (int i = 0; i < 4; i++) {
+            int cx = clamp(Math.round(tileLeft + offsets[i][0] * tileW), 0, strideW - 1);
+            int cy = clamp(Math.round(tileTop + offsets[i][1] * tileH), 0, maxH - 1);
+            int c = pixels[cy * strideW + cx];
+            cornerR[i] = Color.red(c);
+            cornerG[i] = Color.green(c);
+            cornerB[i] = Color.blue(c);
+        }
+        Arrays.sort(cornerR);
+        Arrays.sort(cornerG);
+        Arrays.sort(cornerB);
+        int bgR = (cornerR[1] + cornerR[2]) / 2;
+        int bgG = (cornerG[1] + cornerG[2]) / 2;
+        int bgB = (cornerB[1] + cornerB[2]) / 2;
+
+        float fillSum = 0f;
+        int bright = 0, dark = 0;
+        for (int py = 0; py < 16; py++) {
+            float fy = (py + 0.5f) / 16f;
+            int sy = clamp(Math.round(tileTop + (0.12f + 0.76f * fy) * tileH), 0, maxH - 1);
+            for (int px = 0; px < 16; px++) {
+                float fx = (px + 0.5f) / 16f;
+                int sx = clamp(Math.round(tileLeft + (0.12f + 0.76f * fx) * tileW), 0, strideW - 1);
+                int c = pixels[sy * strideW + sx];
+                int pr = Color.red(c), pg = Color.green(c), pb = Color.blue(c);
+                float dist = (float) Math.sqrt((pr - bgR) * (pr - bgR)
+                        + (pg - bgG) * (pg - bgG)
+                        + (pb - bgB) * (pb - bgB));
+                float val = Math.min(1f, Math.max(0f, (dist - 18f) / 45f));
+                patch[py * 16 + px] = val;
+                fillSum += val;
+                if (val > 0.4f) {
+                    float lum = 0.299f * pr + 0.587f * pg + 0.114f * pb;
+                    if (lum > 185f) bright++;
+                    else if (lum < 115f) dark++;
+                }
+            }
+        }
+
+        float fill = fillSum / 256f;
+        if (fill < 0.08f) return '.';
+
+        boolean isWhite = bright > dark * 0.7f;
+        int startIdx = isWhite ? 0 : 6;
+        int endIdx = isWhite ? 6 : 12;
+
+        char bestChar = '.';
+        float bestNcc = -1f;
+        for (int t = startIdx; t < endIdx; t++) {
+            float score = ncc(patch, PieceTemplates.TEMPLATES[t]);
+            if (score > bestNcc) {
+                bestNcc = score;
+                bestChar = PieceTemplates.PIECE_CHARS[t];
+            }
+        }
+
+        if (bestNcc < 0.42f) return '?';
+        confOut[0] = bestNcc;
+        return bestChar;
+    }
+
+    private static RecognizedBoard buildRecognizedBoard(
+            char[][] grid, Boolean forcedFlipped, boolean anyUnclear,
+            float totalConf, float minConf, int pieceCount) {
+        boolean flipped = forcedFlipped != null ? forcedFlipped : inferFlipped(grid);
         RecognizedBoard result = new RecognizedBoard();
         result.flipped = flipped;
         result.unclear = anyUnclear || pieceCount == 0;
