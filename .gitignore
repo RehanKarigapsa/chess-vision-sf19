@@ -1,0 +1,6 @@
+build_out/
+*.apk
+*.keystore
+.gradle/
+local.properties
+app/src/main/jniLibs/

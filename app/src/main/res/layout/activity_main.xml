@@ -1,0 +1,243 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#141619"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="14dp">
+
+        <!-- Header -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingBottom="10dp">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Chess Vision · Stockfish 19"
+                android:textColor="#F1F3F5"
+                android:textSize="18sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/txt_engine_status"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="#242830"
+                android:paddingLeft="10dp"
+                android:paddingTop="4dp"
+                android:paddingRight="10dp"
+                android:paddingBottom="4dp"
+                android:text="Loading SF19…"
+                android:textColor="#68D391"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- Screen Share & Engine Controls -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingBottom="8dp">
+
+            <Button
+                android:id="@+id/btn_screen_share"
+                android:layout_width="0dp"
+                android:layout_height="44dp"
+                android:layout_weight="1.3"
+                android:backgroundTint="#38A169"
+                android:text="Start Screen Share"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <Spinner
+                android:id="@+id/spinner_mode"
+                android:layout_width="0dp"
+                android:layout_height="44dp"
+                android:layout_marginLeft="8dp"
+                android:layout_weight="1"
+                android:background="#242830" />
+
+            <Spinner
+                android:id="@+id/spinner_depth"
+                android:layout_width="0dp"
+                android:layout_height="44dp"
+                android:layout_marginLeft="8dp"
+                android:layout_weight="0.7"
+                android:background="#242830" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/txt_capture_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingBottom="8dp"
+            android:text="Screen share idle — tap Start Screen Share to watch your chess app"
+            android:textColor="#9AA3B2"
+            android:textSize="12sp" />
+
+        <!-- Eval Bar -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingBottom="8dp">
+
+            <TextView
+                android:id="@+id/txt_eval"
+                android:layout_width="64dp"
+                android:layout_height="wrap_content"
+                android:background="#EDF2F7"
+                android:gravity="center"
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp"
+                android:text="0.00"
+                android:textColor="#141619"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                android:typeface="monospace" />
+
+            <ProgressBar
+                android:id="@+id/eval_progress"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="0dp"
+                android:layout_height="12dp"
+                android:layout_marginLeft="10dp"
+                android:layout_weight="1"
+                android:max="100"
+                android:progress="50"
+                android:progressBackgroundTint="#2D3748"
+                android:progressTint="#F1F3F5" />
+
+            <TextView
+                android:id="@+id/txt_depth"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="10dp"
+                android:text="d0"
+                android:textColor="#9AA3B2"
+                android:textSize="12sp"
+                android:typeface="monospace" />
+        </LinearLayout>
+
+        <!-- Chessboard -->
+        <com.chessvision.sf19.ChessBoardView
+            android:id="@+id/chess_board"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content" />
+
+        <!-- Board Action Buttons -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp">
+
+            <Button
+                android:id="@+id/btn_flip"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_weight="1"
+                android:backgroundTint="#242830"
+                android:text="Flip"
+                android:textAllCaps="false"
+                android:textColor="#F1F3F5"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btn_undo"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_marginLeft="6dp"
+                android:layout_weight="1"
+                android:backgroundTint="#242830"
+                android:text="Undo"
+                android:textAllCaps="false"
+                android:textColor="#F1F3F5"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btn_reset"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_marginLeft="6dp"
+                android:layout_weight="1"
+                android:backgroundTint="#242830"
+                android:text="Reset"
+                android:textAllCaps="false"
+                android:textColor="#F1F3F5"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btn_fen"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_marginLeft="6dp"
+                android:layout_weight="1"
+                android:backgroundTint="#242830"
+                android:text="Set FEN"
+                android:textAllCaps="false"
+                android:textColor="#F1F3F5"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- Top Engine Lines -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingBottom="4dp"
+            android:text="Stockfish 19 Top Lines"
+            android:textColor="#9AA3B2"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/txt_pv_lines"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="#1C1F24"
+            android:padding="10dp"
+            android:text="Analyzing starting position…"
+            android:textColor="#F1F3F5"
+            android:textSize="12sp"
+            android:typeface="monospace" />
+
+        <!-- Move History -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingTop="10dp"
+            android:paddingBottom="4dp"
+            android:text="Move History"
+            android:textColor="#9AA3B2"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/txt_history"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="#1C1F24"
+            android:minHeight="60dp"
+            android:padding="10dp"
+            android:text="No moves yet."
+            android:textColor="#CBD5E0"
+            android:textSize="12sp"
+            android:typeface="monospace" />
+
+    </LinearLayout>
+</ScrollView>

@@ -1,0 +1,391 @@
+package com.chessvision.sf19;
+
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Stockfish 19 Analyzer Manager for Android.
+ * Supports Light (stockfish-19-lite-single) and Normal (stockfish-19-single) modes
+ * via native binary (if bundled), WebView WASM Worker, or built-in Java fallback.
+ */
+public class StockfishEngine {
+
+    public static class AnalysisLine {
+        public int depth;
+        public int multipv;
+        public Integer scoreCp;   // White perspective, centipawns
+        public Integer scoreMate; // White perspective, moves to mate
+        public String pv;
+        public String bestMoveUci;
+    }
+
+    public interface Listener {
+        void onEngineStatus(String status, boolean isStockfish19);
+        void onAnalysisUpdate(AnalysisLine line);
+        void onBestMove(String bestMoveUci);
+    }
+
+    private final Context context;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private Listener listener;
+
+    private WebView webView;
+    private boolean wasmReady = false;
+    private boolean nativeReady = false;
+    private Process nativeProcess;
+    private BufferedWriter nativeWriter;
+
+    private String mode = "light"; // "light" or "normal"
+    private int depth = 16;
+    private int multiPv = 3;
+    private String currentTurn = "w";
+    private volatile int searchGeneration = 0;
+
+    public StockfishEngine(Context context) {
+        this.context = context.getApplicationContext();
+    }
+
+    public void setListener(Listener listener) {
+        this.listener = listener;
+    }
+
+    public void setMode(String mode) {
+        this.mode = "normal".equals(mode) ? "normal" : "light";
+        if (nativeReady) {
+            sendNativeUci("setoption name Hash value " + ("normal".equals(this.mode) ? 64 : 16));
+        } else if (webView != null) {
+            wasmReady = false;
+            mainHandler.post(() -> webView.evaluateJavascript("window.sfSetMode('" + this.mode + "')", null));
+            notifyStatus("Switching to Stockfish 19 " + capitalize(this.mode) + "…", false);
+        }
+    }
+
+    public void setDepth(int depth) {
+        this.depth = Math.max(4, Math.min(26, depth));
+    }
+
+    public void setMultiPv(int multiPv) {
+        this.multiPv = Math.max(1, Math.min(3, multiPv));
+        if (nativeReady) {
+            sendNativeUci("setoption name MultiPV value " + this.multiPv);
+        } else if (wasmReady && webView != null) {
+            mainHandler.post(() -> webView.evaluateJavascript("window.sfCommand('setoption name MultiPV value " + this.multiPv + "')", null));
+        }
+    }
+
+    public void start() {
+        if (tryStartNativeBinary()) return;
+        mainHandler.post(this::initWebView);
+    }
+
+    private boolean tryStartNativeBinary() {
+        try {
+            String libDir = context.getApplicationInfo().nativeLibraryDir;
+            File bin = new File(libDir, "libstockfish.so");
+            if (!bin.exists()) bin = new File(libDir, "libstockfish19.so");
+            if (!bin.exists() || !bin.canExecute()) return false;
+
+            nativeProcess = new ProcessBuilder(bin.getAbsolutePath()).redirectErrorStream(true).start();
+            nativeWriter = new BufferedWriter(new OutputStreamWriter(nativeProcess.getOutputStream()));
+            BufferedReader reader = new BufferedReader(new InputStreamReader(nativeProcess.getInputStream()));
+
+            executor.execute(() -> {
+                try {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        handleUciLine(line);
+                    }
+                } catch (Exception ignored) {}
+            });
+
+            sendNativeUci("uci");
+            nativeReady = true;
+            notifyStatus("Stockfish 19 Native Ready", true);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
+    private void initWebView() {
+        webView = new WebView(context);
+        WebSettings settings = webView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setAllowFileAccess(true);
+        settings.setAllowFileAccessFromFileURLs(true);
+        settings.setAllowUniversalAccessFromFileURLs(true);
+        settings.setDomStorageEnabled(true);
+
+        webView.addJavascriptInterface(new Object() {
+            @JavascriptInterface
+            public void onMessage(String jsonStr) {
+                try {
+                    JSONObject obj = new JSONObject(jsonStr);
+                    String type = obj.optString("type");
+                    if ("ready".equals(type)) {
+                        wasmReady = true;
+                        JSONObject p = obj.optJSONObject("payload");
+                        String m = p != null ? p.optString("mode", mode) : mode;
+                        notifyStatus("Stockfish 19 " + capitalize(m) + " Ready", true);
+                        mainHandler.post(() -> webView.evaluateJavascript(
+                                "window.sfCommand('setoption name MultiPV value " + multiPv + "')", null));
+                    } else if ("uci".equals(type)) {
+                        handleUciLine(obj.optString("payload"));
+                    } else if ("error".equals(type)) {
+                        wasmReady = false;
+                        notifyStatus("Offline Fallback Engine (connect internet for SF19 WASM)", false);
+                    }
+                } catch (Exception ignored) {}
+            }
+        }, "SFBridge");
+
+        webView.setWebViewClient(new WebViewClient());
+        webView.loadUrl("file:///android_asset/stockfish_host.html");
+        notifyStatus("Loading Stockfish 19 " + capitalize(mode) + "…", false);
+    }
+
+    public void analyzeFen(String fen) {
+        if (fen == null) return;
+        String[] parts = fen.split("\\s+");
+        currentTurn = parts.length > 1 ? parts[1] : "w";
+        final int gen = ++searchGeneration;
+
+        if (nativeReady) {
+            sendNativeUci("stop");
+            sendNativeUci("setoption name MultiPV value " + multiPv);
+            sendNativeUci("position fen " + fen);
+            sendNativeUci("go depth " + depth);
+            return;
+        }
+
+        if (wasmReady && webView != null) {
+            String safeFen = fen.replace("'", "");
+            mainHandler.post(() -> {
+                webView.evaluateJavascript("window.sfCommand('stop')", null);
+                webView.evaluateJavascript("window.sfCommand('setoption name MultiPV value " + multiPv + "')", null);
+                webView.evaluateJavascript("window.sfCommand('position fen " + safeFen + "')", null);
+                webView.evaluateJavascript("window.sfCommand('go depth " + depth + "')", null);
+            });
+            return;
+        }
+
+        // Fast Java fallback so UI is always responsive even offline
+        executor.execute(() -> runJavaFallback(fen, gen));
+    }
+
+    public void stopAnalysis() {
+        searchGeneration++;
+        if (nativeReady) sendNativeUci("stop");
+        else if (wasmReady && webView != null) {
+            mainHandler.post(() -> webView.evaluateJavascript("window.sfCommand('stop')", null));
+        }
+    }
+
+    public void destroy() {
+        stopAnalysis();
+        if (nativeProcess != null) {
+            nativeProcess.destroy();
+            nativeProcess = null;
+        }
+        if (webView != null) {
+            mainHandler.post(() -> {
+                webView.destroy();
+                webView = null;
+            });
+        }
+        executor.shutdownNow();
+    }
+
+    private void sendNativeUci(String cmd) {
+        try {
+            if (nativeWriter != null) {
+                nativeWriter.write(cmd);
+                nativeWriter.newLine();
+                nativeWriter.flush();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void handleUciLine(String line) {
+        if (line == null) return;
+        if (line.startsWith("bestmove ")) {
+            String[] p = line.split("\\s+");
+            String bm = p.length > 1 ? p[1] : "";
+            mainHandler.post(() -> {
+                if (listener != null) listener.onBestMove(bm);
+            });
+            return;
+        }
+        if (!line.startsWith("info ") || !line.contains(" pv ") || !line.contains(" score ")) return;
+
+        String[] tokens = line.trim().split("\\s+");
+        AnalysisLine info = new AnalysisLine();
+        info.multipv = 1;
+        int sign = "b".equals(currentTurn) ? -1 : 1;
+
+        for (int i = 1; i < tokens.length; i++) {
+            String t = tokens[i];
+            if ("depth".equals(t) && i + 1 < tokens.length) {
+                info.depth = safeInt(tokens[++i], 0);
+            } else if ("multipv".equals(t) && i + 1 < tokens.length) {
+                info.multipv = safeInt(tokens[++i], 1);
+            } else if ("score".equals(t) && i + 2 < tokens.length) {
+                String kind = tokens[++i];
+                int val = safeInt(tokens[++i], 0) * sign;
+                if ("cp".equals(kind)) info.scoreCp = val;
+                else if ("mate".equals(kind)) info.scoreMate = val;
+            } else if ("pv".equals(t)) {
+                StringBuilder pv = new StringBuilder();
+                for (int j = i + 1; j < tokens.length && j < i + 9; j++) {
+                    if (pv.length() > 0) pv.append(' ');
+                    pv.append(tokens[j]);
+                }
+                info.pv = pv.toString();
+                if (i + 1 < tokens.length) info.bestMoveUci = tokens[i + 1];
+                break;
+            }
+        }
+
+        if (info.pv != null && !info.pv.isEmpty()) {
+            mainHandler.post(() -> {
+                if (listener != null) listener.onAnalysisUpdate(info);
+            });
+        }
+    }
+
+    private void runJavaFallback(String fen, int gen) {
+        ChessGame game = new ChessGame();
+        if (!game.loadFen(fen)) return;
+        List<ChessGame.Move> moves = game.getLegalMoves();
+        if (moves.isEmpty() || gen != searchGeneration) return;
+
+        boolean whiteTurn = game.isWhiteTurn();
+        List<AnalysisLine> results = new ArrayList<>();
+
+        for (ChessGame.Move m : moves) {
+            if (gen != searchGeneration) return;
+            game.makeMove(m);
+            int score = alphaBeta(game, 2, -999999, 999999, game.isWhiteTurn());
+            game.undo();
+
+            AnalysisLine line = new AnalysisLine();
+            line.depth = 3;
+            line.scoreCp = score;
+            line.bestMoveUci = m.toUci();
+            line.pv = m.toUci();
+            results.add(line);
+        }
+
+        Collections.sort(results, (a, b) -> whiteTurn
+                ? Integer.compare(b.scoreCp, a.scoreCp)
+                : Integer.compare(a.scoreCp, b.scoreCp));
+
+        int count = Math.min(multiPv, results.size());
+        for (int i = 0; i < count; i++) {
+            if (gen != searchGeneration) return;
+            final AnalysisLine line = results.get(i);
+            line.multipv = i + 1;
+            mainHandler.post(() -> {
+                if (listener != null) listener.onAnalysisUpdate(line);
+            });
+        }
+        if (gen == searchGeneration && !results.isEmpty()) {
+            final String best = results.get(0).bestMoveUci;
+            mainHandler.post(() -> {
+                if (listener != null) listener.onBestMove(best);
+            });
+        }
+    }
+
+    private int alphaBeta(ChessGame game, int d, int alpha, int beta, boolean maximizing) {
+        if (d == 0) return evalStatic(game);
+        List<ChessGame.Move> moves = game.getLegalMoves();
+        if (moves.isEmpty()) {
+            if (game.isKingInCheck(game.isWhiteTurn())) {
+                return game.isWhiteTurn() ? -90000 - d : 90000 + d;
+            }
+            return 0;
+        }
+        if (maximizing) {
+            int maxE = -999999;
+            for (ChessGame.Move m : moves) {
+                game.makeMove(m);
+                int e = alphaBeta(game, d - 1, alpha, beta, false);
+                game.undo();
+                if (e > maxE) maxE = e;
+                if (e > alpha) alpha = e;
+                if (beta <= alpha) break;
+            }
+            return maxE;
+        } else {
+            int minE = 999999;
+            for (ChessGame.Move m : moves) {
+                game.makeMove(m);
+                int e = alphaBeta(game, d - 1, alpha, beta, true);
+                game.undo();
+                if (e < minE) minE = e;
+                if (e < beta) beta = e;
+                if (beta <= alpha) break;
+            }
+            return minE;
+        }
+    }
+
+    private int evalStatic(ChessGame game) {
+        int score = 0;
+        for (int r = 0; r < 8; r++) {
+            for (int c = 0; c < 8; c++) {
+                char p = game.getPiece(r, c);
+                if (p == '.') continue;
+                int v = 0;
+                switch (Character.toLowerCase(p)) {
+                    case 'p': v = 100; break;
+                    case 'n': v = 320; break;
+                    case 'b': v = 330; break;
+                    case 'r': v = 500; break;
+                    case 'q': v = 900; break;
+                    case 'k': v = 20000; break;
+                }
+                int center = (int) ((3.5 - Math.abs(3.5 - r)) + (3.5 - Math.abs(3.5 - c))) * 5;
+                score += ChessGame.isWhitePiece(p) ? (v + center) : -(v + center);
+            }
+        }
+        return score;
+    }
+
+    private void notifyStatus(String msg, boolean isSf19) {
+        mainHandler.post(() -> {
+            if (listener != null) listener.onEngineStatus(msg, isSf19);
+        });
+    }
+
+    private static int safeInt(String s, int def) {
+        try { return Integer.parseInt(s); } catch (Exception e) { return def; }
+    }
+
+    private static String capitalize(String s) {
+        if (s == null || s.isEmpty()) return "";
+        return Character.toUpperCase(s.charAt(0)) + s.substring(1);
+    }
+}

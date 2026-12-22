@@ -1,0 +1,545 @@
+package com.chessvision.sf19;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Stack;
+
+/**
+ * Pure Java chess rules engine supporting legal move generation, FEN, SAN,
+ * castling, en passant, promotion, and undo.
+ */
+public class ChessGame {
+
+    public static class Move {
+        public final int fromRow, fromCol, toRow, toCol;
+        public final char promotion; // '\0', 'q', 'r', 'b', 'n'
+        public final boolean isCastleKing;
+        public final boolean isCastleQueen;
+        public final boolean isEnPassant;
+
+        public Move(int fr, int fc, int tr, int tc, char promo, boolean ck, boolean cq, boolean ep) {
+            this.fromRow = fr;
+            this.fromCol = fc;
+            this.toRow = tr;
+            this.toCol = tc;
+            this.promotion = promo;
+            this.isCastleKing = ck;
+            this.isCastleQueen = cq;
+            this.isEnPassant = ep;
+        }
+
+        public String toUci() {
+            String base = sqName(fromRow, fromCol) + sqName(toRow, toCol);
+            return promotion != '\0' ? base + promotion : base;
+        }
+
+        public String fromSq() {
+            return sqName(fromRow, fromCol);
+        }
+
+        public String toSq() {
+            return sqName(toRow, toCol);
+        }
+    }
+
+    private static class StateSnapshot {
+        char[][] board = new char[8][8];
+        boolean whiteTurn;
+        boolean wk, wq, bk, bq;
+        int epRow, epCol;
+        int halfMove, fullMove;
+        String lastSan;
+        Move lastMove;
+    }
+
+    // board[row][col]: row 0 = rank 8, row 7 = rank 1; col 0 = 'a', col 7 = 'h'
+    private char[][] board = new char[8][8];
+    private boolean whiteTurn = true;
+    private boolean wk = true, wq = true, bk = true, bq = true;
+    private int epRow = -1, epCol = -1;
+    private int halfMove = 0, fullMove = 1;
+    private final Stack<StateSnapshot> history = new Stack<>();
+    private final List<String> sanHistory = new ArrayList<>();
+    private Move lastMove = null;
+
+    public ChessGame() {
+        reset();
+    }
+
+    public static String sqName(int row, int col) {
+        return "" + (char) ('a' + col) + (char) ('8' - row);
+    }
+
+    public static int[] parseSq(String sq) {
+        if (sq == null || sq.length() < 2) return null;
+        int col = sq.charAt(0) - 'a';
+        int row = '8' - sq.charAt(1);
+        if (row < 0 || row > 7 || col < 0 || col > 7) return null;
+        return new int[]{row, col};
+    }
+
+    public void reset() {
+        loadFen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+    }
+
+    public boolean loadFen(String fen) {
+        if (fen == null || fen.trim().isEmpty()) return false;
+        String[] parts = fen.trim().split("\\s+");
+        if (parts.length < 4) return false;
+
+        char[][] newBoard = new char[8][8];
+        String[] rows = parts[0].split("/");
+        if (rows.length != 8) return false;
+
+        for (int r = 0; r < 8; r++) {
+            int c = 0;
+            for (int i = 0; i < rows[r].length(); i++) {
+                char ch = rows[r].charAt(i);
+                if (Character.isDigit(ch)) {
+                    int empty = ch - '0';
+                    for (int k = 0; k < empty && c < 8; k++) newBoard[r][c++] = '.';
+                } else if ("pnbrqkPNBRQK".indexOf(ch) >= 0) {
+                    if (c >= 8) return false;
+                    newBoard[r][c++] = ch;
+                } else {
+                    return false;
+                }
+            }
+            if (c != 8) return false;
+        }
+
+        board = newBoard;
+        whiteTurn = parts[1].equals("w");
+        String castling = parts[2];
+        wk = castling.contains("K");
+        wq = castling.contains("Q");
+        bk = castling.contains("k");
+        bq = castling.contains("q");
+
+        if (!parts[3].equals("-") && parts[3].length() == 2) {
+            int[] ep = parseSq(parts[3]);
+            if (ep != null) {
+                epRow = ep[0];
+                epCol = ep[1];
+            } else {
+                epRow = -1;
+                epCol = -1;
+            }
+        } else {
+            epRow = -1;
+            epCol = -1;
+        }
+
+        halfMove = parts.length > 4 ? safeParseInt(parts[4], 0) : 0;
+        fullMove = parts.length > 5 ? safeParseInt(parts[5], 1) : 1;
+        history.clear();
+        sanHistory.clear();
+        lastMove = null;
+        return true;
+    }
+
+    private static int safeParseInt(String s, int def) {
+        try {
+            return Integer.parseInt(s);
+        } catch (Exception e) {
+            return def;
+        }
+    }
+
+    public String getFen() {
+        StringBuilder sb = new StringBuilder();
+        for (int r = 0; r < 8; r++) {
+            int empty = 0;
+            for (int c = 0; c < 8; c++) {
+                char p = board[r][c];
+                if (p == '.') {
+                    empty++;
+                } else {
+                    if (empty > 0) {
+                        sb.append(empty);
+                        empty = 0;
+                    }
+                    sb.append(p);
+                }
+            }
+            if (empty > 0) sb.append(empty);
+            if (r < 7) sb.append('/');
+        }
+        sb.append(whiteTurn ? " w " : " b ");
+        StringBuilder cast = new StringBuilder();
+        if (wk) cast.append('K');
+        if (wq) cast.append('Q');
+        if (bk) cast.append('k');
+        if (bq) cast.append('q');
+        sb.append(cast.length() == 0 ? "-" : cast.toString());
+        sb.append(' ');
+        sb.append(epRow >= 0 ? sqName(epRow, epCol) : "-");
+        sb.append(' ').append(halfMove).append(' ').append(fullMove);
+        return sb.toString();
+    }
+
+    public char getPiece(int row, int col) {
+        return board[row][col];
+    }
+
+    public boolean isWhiteTurn() {
+        return whiteTurn;
+    }
+
+    public Move getLastMove() {
+        return lastMove;
+    }
+
+    public List<String> getSanHistory() {
+        return new ArrayList<>(sanHistory);
+    }
+
+    public static boolean isWhitePiece(char p) {
+        return p >= 'A' && p <= 'Z';
+    }
+
+    public static boolean isPieceOfColor(char p, boolean white) {
+        if (p == '.') return false;
+        return white ? isWhitePiece(p) : !isWhitePiece(p);
+    }
+
+    public List<Move> getLegalMoves() {
+        List<Move> pseudo = generatePseudoMoves(whiteTurn);
+        List<Move> legal = new ArrayList<>();
+        for (Move m : pseudo) {
+            StateSnapshot snap = captureSnapshot();
+            applyMoveRaw(m);
+            boolean inCheck = isKingInCheck(!whiteTurn); // side that just moved
+            restoreSnapshot(snap);
+            if (!inCheck) legal.add(m);
+        }
+        return legal;
+    }
+
+    public boolean makeUciMove(String uci) {
+        if (uci == null || uci.length() < 4) return false;
+        for (Move m : getLegalMoves()) {
+            if (m.toUci().equalsIgnoreCase(uci)) {
+                return makeMove(m);
+            }
+        }
+        return false;
+    }
+
+    public boolean makeMove(Move m) {
+        String san = formatSan(m);
+        StateSnapshot snap = captureSnapshot();
+        snap.lastSan = san;
+        snap.lastMove = lastMove;
+        history.push(snap);
+
+        applyMoveRaw(m);
+        lastMove = m;
+        if (isKingInCheck(whiteTurn)) {
+            san += getLegalMoves().isEmpty() ? "#" : "+";
+        }
+        sanHistory.add(san);
+        return true;
+    }
+
+    public boolean undo() {
+        if (history.isEmpty()) return false;
+        StateSnapshot snap = history.pop();
+        restoreSnapshot(snap);
+        lastMove = snap.lastMove;
+        if (!sanHistory.isEmpty()) sanHistory.remove(sanHistory.size() - 1);
+        return true;
+    }
+
+    private StateSnapshot captureSnapshot() {
+        StateSnapshot s = new StateSnapshot();
+        for (int r = 0; r < 8; r++) System.arraycopy(board[r], 0, s.board[r], 0, 8);
+        s.whiteTurn = whiteTurn;
+        s.wk = wk;
+        s.wq = wq;
+        s.bk = bk;
+        s.bq = bq;
+        s.epRow = epRow;
+        s.epCol = epCol;
+        s.halfMove = halfMove;
+        s.fullMove = fullMove;
+        return s;
+    }
+
+    private void restoreSnapshot(StateSnapshot s) {
+        for (int r = 0; r < 8; r++) System.arraycopy(s.board[r], 0, board[r], 0, 8);
+        whiteTurn = s.whiteTurn;
+        wk = s.wk;
+        wq = s.wq;
+        bk = s.bk;
+        bq = s.bq;
+        epRow = s.epRow;
+        epCol = s.epCol;
+        halfMove = s.halfMove;
+        fullMove = s.fullMove;
+    }
+
+    private void applyMoveRaw(Move m) {
+        char piece = board[m.fromRow][m.fromCol];
+        char captured = board[m.toRow][m.toCol];
+
+        board[m.fromRow][m.fromCol] = '.';
+        if (m.promotion != '\0') {
+            board[m.toRow][m.toCol] = whiteTurn ? Character.toUpperCase(m.promotion) : Character.toLowerCase(m.promotion);
+        } else {
+            board[m.toRow][m.toCol] = piece;
+        }
+
+        if (m.isEnPassant) {
+            int capRow = whiteTurn ? m.toRow + 1 : m.toRow - 1;
+            board[capRow][m.toCol] = '.';
+        }
+
+        if (m.isCastleKing) {
+            int r = whiteTurn ? 7 : 0;
+            board[r][5] = board[r][7];
+            board[r][7] = '.';
+        } else if (m.isCastleQueen) {
+            int r = whiteTurn ? 7 : 0;
+            board[r][3] = board[r][0];
+            board[r][0] = '.';
+        }
+
+        // Update castling rights
+        if (piece == 'K') { wk = false; wq = false; }
+        if (piece == 'k') { bk = false; bq = false; }
+        if (m.fromRow == 7 && m.fromCol == 7 || m.toRow == 7 && m.toCol == 7) wk = false;
+        if (m.fromRow == 7 && m.fromCol == 0 || m.toRow == 7 && m.toCol == 0) wq = false;
+        if (m.fromRow == 0 && m.fromCol == 7 || m.toRow == 0 && m.toCol == 7) bk = false;
+        if (m.fromRow == 0 && m.fromCol == 0 || m.toRow == 0 && m.toCol == 0) bq = false;
+
+        // En passant square
+        if (Character.toLowerCase(piece) == 'p' && Math.abs(m.toRow - m.fromRow) == 2) {
+            epRow = (m.fromRow + m.toRow) / 2;
+            epCol = m.fromCol;
+        } else {
+            epRow = -1;
+            epCol = -1;
+        }
+
+        if (Character.toLowerCase(piece) == 'p' || captured != '.' || m.isEnPassant) {
+            halfMove = 0;
+        } else {
+            halfMove++;
+        }
+
+        if (!whiteTurn) fullMove++;
+        whiteTurn = !whiteTurn;
+    }
+
+    private String formatSan(Move m) {
+        if (m.isCastleKing) return "O-O";
+        if (m.isCastleQueen) return "O-O-O";
+        char piece = Character.toUpperCase(board[m.fromRow][m.fromCol]);
+        boolean isCapture = board[m.toRow][m.toCol] != '.' || m.isEnPassant;
+        StringBuilder sb = new StringBuilder();
+        if (piece != 'P') {
+            sb.append(piece);
+        } else if (isCapture) {
+            sb.append((char) ('a' + m.fromCol));
+        }
+        if (isCapture) sb.append('x');
+        sb.append(sqName(m.toRow, m.toCol));
+        if (m.promotion != '\0') {
+            sb.append('=').append(Character.toUpperCase(m.promotion));
+        }
+        return sb.toString();
+    }
+
+    public boolean isKingInCheck(boolean whiteKing) {
+        char target = whiteKing ? 'K' : 'k';
+        int kr = -1, kc = -1;
+        for (int r = 0; r < 8; r++) {
+            for (int c = 0; c < 8; c++) {
+                if (board[r][c] == target) {
+                    kr = r;
+                    kc = c;
+                    break;
+                }
+            }
+        }
+        if (kr < 0) return false;
+        return isSquareAttacked(kr, kc, !whiteKing);
+    }
+
+    private boolean isSquareAttacked(int row, int col, boolean byWhite) {
+        // Pawn attacks
+        int pawnDir = byWhite ? 1 : -1;
+        char pawn = byWhite ? 'P' : 'p';
+        for (int dc : new int[]{-1, 1}) {
+            int r = row + pawnDir, c = col + dc;
+            if (r >= 0 && r < 8 && c >= 0 && c < 8 && board[r][c] == pawn) return true;
+        }
+        // Knight attacks
+        char knight = byWhite ? 'N' : 'n';
+        int[][] kMoves = {{-2,-1},{-2,1},{-1,-2},{-1,2},{1,-2},{1,2},{2,-1},{2,1}};
+        for (int[] km : kMoves) {
+            int r = row + km[0], c = col + km[1];
+            if (r >= 0 && r < 8 && c >= 0 && c < 8 && board[r][c] == knight) return true;
+        }
+        // King attacks
+        char king = byWhite ? 'K' : 'k';
+        for (int dr = -1; dr <= 1; dr++) {
+            for (int dc = -1; dc <= 1; dc++) {
+                if (dr == 0 && dc == 0) continue;
+                int r = row + dr, c = col + dc;
+                if (r >= 0 && r < 8 && c >= 0 && c < 8 && board[r][c] == king) return true;
+            }
+        }
+        // Orthogonal (Rook / Queen)
+        char rook = byWhite ? 'R' : 'r';
+        char queen = byWhite ? 'Q' : 'q';
+        int[][] ortho = {{-1,0},{1,0},{0,-1},{0,1}};
+        for (int[] d : ortho) {
+            int r = row + d[0], c = col + d[1];
+            while (r >= 0 && r < 8 && c >= 0 && c < 8) {
+                char p = board[r][c];
+                if (p != '.') {
+                    if (p == rook || p == queen) return true;
+                    break;
+                }
+                r += d[0];
+                c += d[1];
+            }
+        }
+        // Diagonal (Bishop / Queen)
+        char bishop = byWhite ? 'B' : 'b';
+        int[][] diag = {{-1,-1},{-1,1},{1,-1},{1,1}};
+        for (int[] d : diag) {
+            int r = row + d[0], c = col + d[1];
+            while (r >= 0 && r < 8 && c >= 0 && c < 8) {
+                char p = board[r][c];
+                if (p != '.') {
+                    if (p == bishop || p == queen) return true;
+                    break;
+                }
+                r += d[0];
+                c += d[1];
+            }
+        }
+        return false;
+    }
+
+    private List<Move> generatePseudoMoves(boolean white) {
+        List<Move> moves = new ArrayList<>();
+        for (int r = 0; r < 8; r++) {
+            for (int c = 0; c < 8; c++) {
+                char p = board[r][c];
+                if (!isPieceOfColor(p, white)) continue;
+                char type = Character.toLowerCase(p);
+                if (type == 'p') addPawnMoves(moves, r, c, white);
+                else if (type == 'n') addKnightMoves(moves, r, c, white);
+                else if (type == 'b') addSlidingMoves(moves, r, c, white, new int[][]{{-1,-1},{-1,1},{1,-1},{1,1}});
+                else if (type == 'r') addSlidingMoves(moves, r, c, white, new int[][]{{-1,0},{1,0},{0,-1},{0,1}});
+                else if (type == 'q') addSlidingMoves(moves, r, c, white, new int[][]{{-1,-1},{-1,1},{1,-1},{1,1},{-1,0},{1,0},{0,-1},{0,1}});
+                else if (type == 'k') addKingMoves(moves, r, c, white);
+            }
+        }
+        return moves;
+    }
+
+    private void addPawnMoves(List<Move> moves, int r, int c, boolean white) {
+        int dir = white ? -1 : 1;
+        int startRow = white ? 6 : 1;
+        int promoRow = white ? 0 : 7;
+
+        int r1 = r + dir;
+        if (r1 >= 0 && r1 < 8 && board[r1][c] == '.') {
+            if (r1 == promoRow) {
+                for (char pr : new char[]{'q', 'r', 'b', 'n'}) {
+                    moves.add(new Move(r, c, r1, c, pr, false, false, false));
+                }
+            } else {
+                moves.add(new Move(r, c, r1, c, '\0', false, false, false));
+                int r2 = r + dir * 2;
+                if (r == startRow && board[r2][c] == '.') {
+                    moves.add(new Move(r, c, r2, c, '\0', false, false, false));
+                }
+            }
+        }
+
+        for (int dc : new int[]{-1, 1}) {
+            int nc = c + dc;
+            if (nc < 0 || nc >= 8 || r1 < 0 || r1 >= 8) continue;
+            char target = board[r1][nc];
+            if (target != '.' && isPieceOfColor(target, !white)) {
+                if (r1 == promoRow) {
+                    for (char pr : new char[]{'q', 'r', 'b', 'n'}) {
+                        moves.add(new Move(r, c, r1, nc, pr, false, false, false));
+                    }
+                } else {
+                    moves.add(new Move(r, c, r1, nc, '\0', false, false, false));
+                }
+            } else if (r1 == epRow && nc == epCol) {
+                moves.add(new Move(r, c, r1, nc, '\0', false, false, true));
+            }
+        }
+    }
+
+    private void addKnightMoves(List<Move> moves, int r, int c, boolean white) {
+        int[][] deltas = {{-2,-1},{-2,1},{-1,-2},{-1,2},{1,-2},{1,2},{2,-1},{2,1}};
+        for (int[] d : deltas) {
+            int nr = r + d[0], nc = c + d[1];
+            if (nr >= 0 && nr < 8 && nc >= 0 && nc < 8) {
+                char t = board[nr][nc];
+                if (t == '.' || isPieceOfColor(t, !white)) {
+                    moves.add(new Move(r, c, nr, nc, '\0', false, false, false));
+                }
+            }
+        }
+    }
+
+    private void addSlidingMoves(List<Move> moves, int r, int c, boolean white, int[][] dirs) {
+        for (int[] d : dirs) {
+            int nr = r + d[0], nc = c + d[1];
+            while (nr >= 0 && nr < 8 && nc >= 0 && nc < 8) {
+                char t = board[nr][nc];
+                if (t == '.') {
+                    moves.add(new Move(r, c, nr, nc, '\0', false, false, false));
+                } else {
+                    if (isPieceOfColor(t, !white)) {
+                        moves.add(new Move(r, c, nr, nc, '\0', false, false, false));
+                    }
+                    break;
+                }
+                nr += d[0];
+                nc += d[1];
+            }
+        }
+    }
+
+    private void addKingMoves(List<Move> moves, int r, int c, boolean white) {
+        for (int dr = -1; dr <= 1; dr++) {
+            for (int dc = -1; dc <= 1; dc++) {
+                if (dr == 0 && dc == 0) continue;
+                int nr = r + dr, nc = c + dc;
+                if (nr >= 0 && nr < 8 && nc >= 0 && nc < 8) {
+                    char t = board[nr][nc];
+                    if (t == '.' || isPieceOfColor(t, !white)) {
+                        moves.add(new Move(r, c, nr, nc, '\0', false, false, false));
+                    }
+                }
+            }
+        }
+
+        // Castling
+        int homeRow = white ? 7 : 0;
+        if (r == homeRow && c == 4 && !isSquareAttacked(homeRow, 4, !white)) {
+            boolean canK = white ? wk : bk;
+            boolean canQ = white ? wq : bq;
+            if (canK && board[homeRow][5] == '.' && board[homeRow][6] == '.'
+                    && !isSquareAttacked(homeRow, 5, !white) && !isSquareAttacked(homeRow, 6, !white)) {
+                moves.add(new Move(homeRow, 4, homeRow, 6, '\0', true, false, false));
+            }
+            if (canQ && board[homeRow][3] == '.' && board[homeRow][2] == '.' && board[homeRow][1] == '.'
+                    && !isSquareAttacked(homeRow, 3, !white) && !isSquareAttacked(homeRow, 2, !white)) {
+                moves.add(new Move(homeRow, 4, homeRow, 2, '\0', false, true, false));
+            }
+        }
+    }
+}

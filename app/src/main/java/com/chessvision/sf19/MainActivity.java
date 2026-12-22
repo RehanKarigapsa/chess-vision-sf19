@@ -1,0 +1,383 @@
+package com.chessvision.sf19;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.media.projection.MediaProjectionManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.view.View;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.ProgressBar;
+import android.widget.Spinner;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+public class MainActivity extends Activity implements StockfishEngine.Listener {
+
+    private static final int REQ_MEDIA_PROJECTION = 1001;
+    private static final int REQ_OVERLAY_PERM = 1002;
+    private static final int REQ_NOTIF_PERM = 1003;
+
+    private final ChessGame game = new ChessGame();
+    private StockfishEngine engine;
+
+    private ChessBoardView boardView;
+    private Button btnScreenShare;
+    private Spinner spinnerMode, spinnerDepth;
+    private TextView txtEngineStatus, txtCaptureStatus, txtEval, txtDepth, txtPvLines, txtHistory;
+    private ProgressBar evalProgress;
+
+    private boolean isSharing = false;
+    private final Map<Integer, StockfishEngine.AnalysisLine> pvMap = new HashMap<>();
+
+    private final BroadcastReceiver serviceReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            String action = intent.getAction();
+            if (ScreenAnalyzerService.BROADCAST_MOVE.equals(action)) {
+                String uci = intent.getStringExtra(ScreenAnalyzerService.EXTRA_UCI);
+                if (uci != null && game.makeUciMove(uci)) {
+                    onBoardChanged(false);
+                }
+            } else if (ScreenAnalyzerService.BROADCAST_STATUS.equals(action)) {
+                String status = intent.getStringExtra(ScreenAnalyzerService.EXTRA_STATUS);
+                boolean running = intent.getBooleanExtra(ScreenAnalyzerService.EXTRA_RUNNING, false);
+                isSharing = running;
+                if (status != null) txtCaptureStatus.setText(status);
+                updateShareButton();
+            }
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+
+        boardView = findViewById(R.id.chess_board);
+        btnScreenShare = findViewById(R.id.btn_screen_share);
+        spinnerMode = findViewById(R.id.spinner_mode);
+        spinnerDepth = findViewById(R.id.spinner_depth);
+        txtEngineStatus = findViewById(R.id.txt_engine_status);
+        txtCaptureStatus = findViewById(R.id.txt_capture_status);
+        txtEval = findViewById(R.id.txt_eval);
+        txtDepth = findViewById(R.id.txt_depth);
+        txtPvLines = findViewById(R.id.txt_pv_lines);
+        txtHistory = findViewById(R.id.txt_history);
+        evalProgress = findViewById(R.id.eval_progress);
+
+        boardView.setGame(game);
+        boardView.setOnMoveListener(move -> {
+            if (game.makeMove(move)) {
+                onBoardChanged(true);
+            }
+        });
+
+        setupSpinners();
+        setupButtons();
+
+        engine = new StockfishEngine(this);
+        engine.setListener(this);
+        engine.start();
+        triggerAnalysis();
+    }
+
+    private void setupSpinners() {
+        ArrayAdapter<String> modeAdapter = new ArrayAdapter<>(
+                this, android.R.layout.simple_spinner_item,
+                new String[]{"SF19 Light", "SF19 Normal"});
+        modeAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinnerMode.setAdapter(modeAdapter);
+        spinnerMode.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                if (view instanceof TextView) ((TextView) view).setTextColor(Color.WHITE);
+                if (engine != null) {
+                    engine.setMode(pos == 1 ? "normal" : "light");
+                    triggerAnalysis();
+                }
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
+
+        ArrayAdapter<String> depthAdapter = new ArrayAdapter<>(
+                this, android.R.layout.simple_spinner_item,
+                new String[]{"Depth 12", "Depth 16", "Depth 20"});
+        depthAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinnerDepth.setAdapter(depthAdapter);
+        spinnerDepth.setSelection(1);
+        spinnerDepth.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                if (view instanceof TextView) ((TextView) view).setTextColor(Color.WHITE);
+                if (engine != null) {
+                    int[] depths = {12, 16, 20};
+                    engine.setDepth(depths[pos]);
+                    triggerAnalysis();
+                }
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
+    }
+
+    private void setupButtons() {
+        btnScreenShare.setOnClickListener(v -> {
+            if (isSharing) {
+                Intent stop = new Intent(this, ScreenAnalyzerService.class);
+                stop.setAction(ScreenAnalyzerService.ACTION_STOP);
+                startService(stop);
+            } else {
+                requestPermissionsAndStartShare();
+            }
+        });
+
+        findViewById(R.id.btn_flip).setOnClickListener(v -> {
+            boolean nextFlip = !boardView.isFlipped();
+            boardView.setFlipped(nextFlip);
+            if (isSharing) {
+                Intent i = new Intent(this, ScreenAnalyzerService.class);
+                i.setAction(ScreenAnalyzerService.ACTION_SET_FLIPPED);
+                i.putExtra(ScreenAnalyzerService.EXTRA_FLIPPED, nextFlip);
+                startService(i);
+            }
+        });
+
+        findViewById(R.id.btn_undo).setOnClickListener(v -> {
+            if (game.undo()) {
+                onBoardChanged(true);
+            }
+        });
+
+        findViewById(R.id.btn_reset).setOnClickListener(v -> {
+            game.reset();
+            onBoardChanged(true);
+            if (isSharing) {
+                Intent i = new Intent(this, ScreenAnalyzerService.class);
+                i.setAction(ScreenAnalyzerService.ACTION_RESET_BOARD);
+                startService(i);
+            }
+        });
+
+        findViewById(R.id.btn_fen).setOnClickListener(v -> showFenDialog());
+    }
+
+    private void showFenDialog() {
+        EditText input = new EditText(this);
+        input.setText(game.getFen());
+        input.setTextColor(Color.WHITE);
+        new AlertDialog.Builder(this)
+                .setTitle("Load FEN Position")
+                .setView(input)
+                .setPositiveButton("Load", (d, w) -> {
+                    String fen = input.getText().toString().trim();
+                    if (game.loadFen(fen)) {
+                        onBoardChanged(true);
+                    } else {
+                        Toast.makeText(this, "Invalid FEN", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void requestPermissionsAndStartShare() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF_PERM);
+                return;
+            }
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "Enable 'Display over other apps' for floating SF19 overlay", Toast.LENGTH_LONG).show();
+            Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getPackageName()));
+            startActivityForResult(i, REQ_OVERLAY_PERM);
+            return;
+        }
+        launchScreenCapturePrompt();
+    }
+
+    private void launchScreenCapturePrompt() {
+        MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+        startActivityForResult(mpm.createScreenCaptureIntent(), REQ_MEDIA_PROJECTION);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_NOTIF_PERM) {
+            requestPermissionsAndStartShare();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_OVERLAY_PERM) {
+            launchScreenCapturePrompt();
+        } else if (requestCode == REQ_MEDIA_PROJECTION) {
+            if (resultCode == RESULT_OK && data != null) {
+                Intent svc = new Intent(this, ScreenAnalyzerService.class);
+                svc.setAction(ScreenAnalyzerService.ACTION_START);
+                svc.putExtra(ScreenAnalyzerService.EXTRA_RESULT_CODE, resultCode);
+                svc.putExtra(ScreenAnalyzerService.EXTRA_RESULT_DATA, data);
+                svc.putExtra(ScreenAnalyzerService.EXTRA_FLIPPED, boardView.isFlipped());
+                svc.putExtra(ScreenAnalyzerService.EXTRA_FEN, game.getFen());
+                startForegroundService(svc);
+            } else {
+                Toast.makeText(this, "Screen share permission denied", Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
+    private void onBoardChanged(boolean syncService) {
+        boardView.setBestMoveUci(null);
+        boardView.invalidate();
+        updateMoveHistory();
+        pvMap.clear();
+        txtPvLines.setText("Analyzing…");
+        triggerAnalysis();
+
+        if (syncService && isSharing) {
+            Intent i = new Intent(this, ScreenAnalyzerService.class);
+            i.setAction(ScreenAnalyzerService.ACTION_SYNC_FEN);
+            i.putExtra(ScreenAnalyzerService.EXTRA_FEN, game.getFen());
+            startService(i);
+        }
+    }
+
+    private void triggerAnalysis() {
+        if (engine != null) {
+            engine.analyzeFen(game.getFen());
+        }
+    }
+
+    private void updateMoveHistory() {
+        List<String> sans = game.getSanHistory();
+        if (sans.isEmpty()) {
+            txtHistory.setText("No moves yet.");
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < sans.size(); i += 2) {
+            sb.append((i / 2) + 1).append(". ").append(sans.get(i));
+            if (i + 1 < sans.size()) {
+                sb.append("  ").append(sans.get(i + 1));
+            }
+            sb.append("\n");
+        }
+        txtHistory.setText(sb.toString().trim());
+    }
+
+    private void updateShareButton() {
+        btnScreenShare.setText(isSharing ? "Stop Screen Share" : "Start Screen Share");
+        btnScreenShare.setBackgroundColor(Color.parseColor(isSharing ? "#E53E3E" : "#38A169"));
+    }
+
+    @Override
+    public void onEngineStatus(String status, boolean isStockfish19) {
+        txtEngineStatus.setText(status);
+        txtEngineStatus.setTextColor(Color.parseColor(isStockfish19 ? "#68D391" : "#FBD38D"));
+    }
+
+    @Override
+    public void onAnalysisUpdate(StockfishEngine.AnalysisLine line) {
+        pvMap.put(line.multipv, line);
+        txtDepth.setText("d" + line.depth);
+
+        if (line.multipv == 1) {
+            boardView.setBestMoveUci(line.bestMoveUci);
+
+            String evalText;
+            boolean whiteAdv = true;
+            int progress = 50;
+            if (line.scoreMate != null) {
+                whiteAdv = line.scoreMate > 0;
+                evalText = (whiteAdv ? "+M" : "-M") + Math.abs(line.scoreMate);
+                progress = whiteAdv ? 98 : 2;
+            } else if (line.scoreCp != null) {
+                whiteAdv = line.scoreCp >= 0;
+                evalText = String.format(Locale.US, "%+.2f", line.scoreCp / 100.0);
+                double clamped = Math.max(-800, Math.min(800, line.scoreCp));
+                progress = (int) Math.round(50.0 + (clamped / 800.0) * 45.0);
+            } else {
+                evalText = "0.00";
+            }
+
+            txtEval.setText(evalText);
+            txtEval.setBackgroundColor(Color.parseColor(whiteAdv ? "#EDF2F7" : "#2D3748"));
+            txtEval.setTextColor(Color.parseColor(whiteAdv ? "#141619" : "#F7FAFC"));
+            evalProgress.setProgress(progress);
+
+            if (isSharing) {
+                Intent ov = new Intent(this, ScreenAnalyzerService.class);
+                ov.setAction(ScreenAnalyzerService.ACTION_OVERLAY_UPDATE);
+                ov.putExtra(ScreenAnalyzerService.EXTRA_EVAL_TEXT, evalText);
+                ov.putExtra(ScreenAnalyzerService.EXTRA_WHITE_ADV, whiteAdv);
+                ov.putExtra(ScreenAnalyzerService.EXTRA_BEST_MOVE, line.bestMoveUci);
+                ov.putExtra(ScreenAnalyzerService.EXTRA_DEPTH, line.depth);
+                startService(ov);
+            }
+        }
+
+        StringBuilder sb = new StringBuilder();
+        for (int k = 1; k <= 3; k++) {
+            StockfishEngine.AnalysisLine l = pvMap.get(k);
+            if (l == null) continue;
+            String sc = l.scoreMate != null
+                    ? ((l.scoreMate > 0 ? "+M" : "-M") + Math.abs(l.scoreMate))
+                    : String.format(Locale.US, "%+.2f", (l.scoreCp != null ? l.scoreCp : 0) / 100.0);
+            sb.append(k).append(") [").append(sc).append("] ").append(l.pv).append("\n");
+        }
+        if (sb.length() > 0) txtPvLines.setText(sb.toString().trim());
+    }
+
+    @Override
+    public void onBestMove(String bestMoveUci) {
+        if (bestMoveUci != null && !bestMoveUci.isEmpty()) {
+            boardView.setBestMoveUci(bestMoveUci);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(ScreenAnalyzerService.BROADCAST_MOVE);
+        filter.addAction(ScreenAnalyzerService.BROADCAST_STATUS);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(serviceReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(serviceReceiver, filter);
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        try { unregisterReceiver(serviceReceiver); } catch (Exception ignored) {}
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (engine != null) engine.destroy();
+        super.onDestroy();
+    }
+}
