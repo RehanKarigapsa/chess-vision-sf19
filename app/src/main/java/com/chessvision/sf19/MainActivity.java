@@ -80,6 +80,15 @@ public class MainActivity extends Activity implements StockfishEngine.Listener {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
+        View rootScroll = findViewById(R.id.root_scroll);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            rootScroll.setOnApplyWindowInsetsListener((v, insets) -> {
+                android.graphics.Insets sys = insets.getInsets(android.view.WindowInsets.Type.systemBars());
+                v.setPadding(sys.left, sys.top, sys.right, sys.bottom);
+                return insets;
+            });
+        }
+
         boardView = findViewById(R.id.chess_board);
         btnScreenShare = findViewById(R.id.btn_screen_share);
         btnToggleDebug = findViewById(R.id.btn_toggle_debug);
@@ -241,6 +250,49 @@ public class MainActivity extends Activity implements StockfishEngine.Listener {
         });
 
         findViewById(R.id.btn_fen).setOnClickListener(v -> showFenDialog());
+        findViewById(R.id.btn_calibrate).setOnClickListener(v -> showCalibrationDialog());
+    }
+
+    private void showCalibrationDialog() {
+        java.io.File f = new java.io.File(getCacheDir(), "last_screen.jpg");
+        if (!f.exists()) {
+            Toast.makeText(this, "Start Screen Share and switch to your chess app first", Toast.LENGTH_LONG).show();
+            return;
+        }
+        android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeFile(f.getAbsolutePath());
+        if (bmp == null) {
+            Toast.makeText(this, "No screen capture available yet", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        CalibrationView calView = new CalibrationView(this, bmp);
+        int heightPx = Math.round(getResources().getDisplayMetrics().heightPixels * 0.62f);
+        calView.setMinimumHeight(heightPx);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Drag Box Over Chessboard")
+                .setView(calView)
+                .setPositiveButton("Apply Box", (d, w) -> {
+                    float[] norm = calView.getNormalizedRect();
+                    if (norm != null) {
+                        Intent i = new Intent(this, ScreenAnalyzerService.class);
+                        i.setAction(ScreenAnalyzerService.ACTION_SET_MANUAL_RECT);
+                        i.putExtra(ScreenAnalyzerService.EXTRA_NORM_LEFT, norm[0]);
+                        i.putExtra(ScreenAnalyzerService.EXTRA_NORM_TOP, norm[1]);
+                        i.putExtra(ScreenAnalyzerService.EXTRA_NORM_RIGHT, norm[2]);
+                        i.putExtra(ScreenAnalyzerService.EXTRA_NORM_BOTTOM, norm[3]);
+                        startService(i);
+                        Toast.makeText(this, "Manual board calibration applied", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNeutralButton("Auto-Detect", (d, w) -> {
+                    Intent i = new Intent(this, ScreenAnalyzerService.class);
+                    i.setAction(ScreenAnalyzerService.ACTION_CLEAR_MANUAL_RECT);
+                    startService(i);
+                    Toast.makeText(this, "Switched to Auto-Detect", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     private void showFenDialog() {

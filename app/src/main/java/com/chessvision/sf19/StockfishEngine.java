@@ -166,7 +166,7 @@ public class StockfishEngine {
     }
 
     public void analyzeFen(String fen) {
-        if (fen == null) return;
+        if (fen == null || !BoardDetector.isLegalFen(fen)) return;
         String[] parts = fen.split("\\s+");
         currentTurn = parts.length > 1 ? parts[1] : "w";
         final int gen = ++searchGeneration;

@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root_scroll"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="#141619"
+    android:fitsSystemWindows="true"
     android:fillViewport="true">
 
     <LinearLayout
@@ -193,6 +195,18 @@
                 android:text="Set FEN"
                 android:textAllCaps="false"
                 android:textColor="#F1F3F5"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btn_calibrate"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_marginLeft="6dp"
+                android:layout_weight="1.1"
+                android:backgroundTint="#242830"
+                android:text="Calibrate"
+                android:textAllCaps="false"
+                android:textColor="#68D391"
                 android:textSize="12sp" />
         </LinearLayout>
 

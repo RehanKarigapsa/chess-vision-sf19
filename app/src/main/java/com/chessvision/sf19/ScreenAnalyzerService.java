@@ -47,6 +47,8 @@ public class ScreenAnalyzerService extends Service {
     public static final String ACTION_SYNC_FEN = "com.chessvision.sf19.ACTION_SYNC_FEN";
     public static final String ACTION_OVERLAY_UPDATE = "com.chessvision.sf19.ACTION_OVERLAY_UPDATE";
     public static final String ACTION_SET_APP_FOREGROUND = "com.chessvision.sf19.ACTION_SET_APP_FOREGROUND";
+    public static final String ACTION_SET_MANUAL_RECT = "com.chessvision.sf19.ACTION_SET_MANUAL_RECT";
+    public static final String ACTION_CLEAR_MANUAL_RECT = "com.chessvision.sf19.ACTION_CLEAR_MANUAL_RECT";
 
     public static final String BROADCAST_POSITION = "com.chessvision.sf19.BROADCAST_POSITION";
     public static final String BROADCAST_STATUS = "com.chessvision.sf19.BROADCAST_STATUS";
@@ -63,6 +65,10 @@ public class ScreenAnalyzerService extends Service {
     public static final String EXTRA_WHITE_ADV = "whiteAdv";
     public static final String EXTRA_BEST_MOVE = "bestMove";
     public static final String EXTRA_DEPTH = "depth";
+    public static final String EXTRA_NORM_LEFT = "normLeft";
+    public static final String EXTRA_NORM_TOP = "normTop";
+    public static final String EXTRA_NORM_RIGHT = "normRight";
+    public static final String EXTRA_NORM_BOTTOM = "normBottom";
 
     private static final String CHANNEL_ID = "sf19_screen_capture";
     private static final int NOTIF_ID = 1901;
@@ -78,16 +84,19 @@ public class ScreenAnalyzerService extends Service {
     private OverlayManager overlayManager;
     private final ChessGame game = new ChessGame();
     private Rect boardRect = null;
+    private float[] manualNormRect = null;
     private Boolean flippedOverride = null; // null = auto-detect orientation
     private volatile boolean running = false;
     private volatile boolean appInForeground = false;
 
     private String lastCommittedPlacement = "";
     private String pendingPlacement = "";
-    private int captureWidth = 540;
-    private int captureHeight = 960;
+    private int captureWidth = 720;
+    private int captureHeight = 1280;
+    private float captureScale = 1f;
     private int captureDpi = 320;
     private long lastDebugSaveMs = 0;
+    private long lastScreenSaveMs = 0;
 
     @Override
     public void onCreate() {
@@ -112,6 +121,33 @@ public class ScreenAnalyzerService extends Service {
             return START_STICKY;
         }
 
+        if (ACTION_SET_MANUAL_RECT.equals(action)) {
+            float l = intent.getFloatExtra(EXTRA_NORM_LEFT, -1f);
+            float t = intent.getFloatExtra(EXTRA_NORM_TOP, -1f);
+            float r = intent.getFloatExtra(EXTRA_NORM_RIGHT, -1f);
+            float b = intent.getFloatExtra(EXTRA_NORM_BOTTOM, -1f);
+            if (l >= 0 && t >= 0 && r > l && b > t) {
+                manualNormRect = new float[]{l, t, r, b};
+                boardRect = new Rect(
+                        Math.round(l * captureWidth),
+                        Math.round(t * captureHeight),
+                        Math.round(r * captureWidth),
+                        Math.round(b * captureHeight)
+                );
+                lastCommittedPlacement = "";
+                pendingPlacement = "";
+                emitStatus("Manual board region calibrated", running);
+            }
+            return START_STICKY;
+        }
+
+        if (ACTION_CLEAR_MANUAL_RECT.equals(action)) {
+            manualNormRect = null;
+            boardRect = null;
+            pendingPlacement = "";
+            return START_STICKY;
+        }
+
         if (ACTION_SET_FLIPPED.equals(action)) {
             flippedOverride = intent.getBooleanExtra(EXTRA_FLIPPED, false);
             pendingPlacement = "";
@@ -120,7 +156,7 @@ public class ScreenAnalyzerService extends Service {
 
         if (ACTION_RESET_BOARD.equals(action)) {
             game.reset();
-            boardRect = null;
+            if (manualNormRect == null) boardRect = null;
             flippedOverride = null;
             lastCommittedPlacement = "";
             pendingPlacement = "";
@@ -203,8 +239,10 @@ public class ScreenAnalyzerService extends Service {
         WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         wm.getDefaultDisplay().getRealMetrics(metrics);
 
-        captureWidth = Math.max(360, metrics.widthPixels / 2);
-        captureHeight = Math.max(640, metrics.heightPixels / 2);
+        // Capture at full width up to 1080px for exact 1px board edge alignment
+        captureScale = metrics.widthPixels > 1080 ? (1080f / metrics.widthPixels) : 1f;
+        captureWidth = Math.max(480, Math.round(metrics.widthPixels * captureScale));
+        captureHeight = Math.max(800, Math.round(metrics.heightPixels * captureScale));
         captureDpi = metrics.densityDpi;
 
         bgThread = new HandlerThread("SF19ScreenPoller");
@@ -268,9 +306,22 @@ public class ScreenAnalyzerService extends Service {
     };
 
     private void processFrame(Bitmap bmp) {
-        Rect ignoreOverlay = overlayManager.getOverlayRect(0.5f);
+        long now = System.currentTimeMillis();
+        if (now - lastScreenSaveMs > 2000) {
+            saveLastScreen(bmp);
+            lastScreenSaveMs = now;
+        }
 
-        if (boardRect == null) {
+        Rect ignoreOverlay = overlayManager.getOverlayRect(captureScale);
+
+        if (manualNormRect != null) {
+            boardRect = new Rect(
+                    Math.round(manualNormRect[0] * bmp.getWidth()),
+                    Math.round(manualNormRect[1] * bmp.getHeight()),
+                    Math.round(manualNormRect[2] * bmp.getWidth()),
+                    Math.round(manualNormRect[3] * bmp.getHeight())
+            );
+        } else if (boardRect == null) {
             Rect detected = BoardDetector.autoDetectBoard(bmp, ignoreOverlay);
             if (detected == null) return;
             boardRect = detected;
@@ -278,14 +329,22 @@ public class ScreenAnalyzerService extends Service {
 
         BoardDetector.RecognizedBoard rec = BoardDetector.recognizeBoard(bmp, boardRect, flippedOverride);
         if (rec == null || rec.avgConfidence < 0.30f) {
-            // Board may have scrolled or closed; re-search next frame
-            boardRect = null;
+            if (manualNormRect == null) boardRect = null;
             pendingPlacement = "";
             return;
         }
 
-        // Save annotated debug board image at most once per 1.2s or when position changes
-        long now = System.currentTimeMillis();
+        // Reject illegal positions (e.g. missing kings, pawns on rank 1/8) instead of sending to Stockfish
+        if (!BoardDetector.isLegalPosition(rec.board)) {
+            pendingPlacement = "";
+            if (now - lastDebugSaveMs > 1500) {
+                saveDebugCapture(bmp, boardRect, rec);
+                lastDebugSaveMs = now;
+            }
+            emitStatus("Waiting for valid board (illegal/partial frame)", true);
+            return;
+        }
+
         boolean changed = !rec.placementFen.equals(lastCommittedPlacement);
         if (changed) {
             if (!rec.placementFen.equals(pendingPlacement)) {
@@ -318,6 +377,15 @@ public class ScreenAnalyzerService extends Service {
             saveDebugCapture(bmp, boardRect, rec);
             lastDebugSaveMs = now;
         }
+    }
+
+    private void saveLastScreen(Bitmap bmp) {
+        try {
+            File out = new File(getCacheDir(), "last_screen.jpg");
+            try (FileOutputStream fos = new FileOutputStream(out)) {
+                bmp.compress(Bitmap.CompressFormat.JPEG, 78, fos);
+            }
+        } catch (Throwable ignored) {}
     }
 
     private void saveDebugCapture(Bitmap bmp, Rect rect, BoardDetector.RecognizedBoard rec) {

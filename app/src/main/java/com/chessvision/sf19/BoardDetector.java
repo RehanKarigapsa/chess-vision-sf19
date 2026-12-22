@@ -8,9 +8,9 @@ import java.util.Arrays;
 
 /**
  * Full-board 64-square Chessboard & Piece Recognizer.
- * Locates the 8x8 board in screen captures (ignoring the floating overlay),
- * classifies every square into '.', P/N/B/R/Q/K, p/n/b/r/q/k using 16x16
- * foreground-silhouette Normalized Cross-Correlation, and auto-detects orientation.
+ * Detects exact board edges at full capture resolution, ignores the floating overlay,
+ * validates legal chess positions (rejecting missing kings/illegal boards),
+ * and classifies every square using 16x16 Chess.com Neo piece templates.
  */
 public class BoardDetector {
 
@@ -22,7 +22,8 @@ public class BoardDetector {
     }
 
     /**
-     * Auto-detects the 8x8 square chessboard in `bmp`, ignoring `ignoreRect` (floating overlay).
+     * Auto-detects the 8x8 square chessboard in `bmp` with coarse search followed by
+     * full-resolution 1px edge refinement, ignoring `ignoreRect` (floating overlay).
      */
     public static Rect autoDetectBoard(Bitmap bmp, Rect ignoreRect) {
         if (bmp == null) return null;
@@ -30,13 +31,14 @@ public class BoardDetector {
         int h = bmp.getHeight();
         if (w < 160 || h < 160) return null;
 
+        // Stage 1: Coarse scan on downscaled frame (~360px wide)
         float scale = Math.min(1f, 360f / w);
         int sw = Math.max(160, Math.round(w * scale));
         int sh = Math.max(160, Math.round(h * scale));
         Bitmap small = (sw == w && sh == h) ? bmp : Bitmap.createScaledBitmap(bmp, sw, sh, false);
 
-        int[] pixels = new int[sw * sh];
-        small.getPixels(pixels, 0, sw, 0, 0, sw, sh);
+        int[] smallPixels = new int[sw * sh];
+        small.getPixels(smallPixels, 0, sw, 0, 0, sw, sh);
         if (small != bmp) small.recycle();
 
         Rect scaledIgnore = null;
@@ -49,74 +51,59 @@ public class BoardDetector {
             );
         }
 
-        float[] lum = new float[sw * sh];
-        for (int i = 0; i < pixels.length; i++) {
-            int c = pixels[i];
-            lum[i] = 0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c);
-        }
-
         float[] rowEnergy = new float[sh];
         float[] colEnergy = new float[sw];
-        for (int y = 1; y < sh - 1; y++) {
+        for (int y = 1; y < sh; y++) {
             float sum = 0;
             for (int x = 4; x < sw - 4; x += 2) {
-                sum += Math.abs(lum[(y + 1) * sw + x] - lum[(y - 1) * sw + x]);
+                int c1 = smallPixels[y * sw + x];
+                int c0 = smallPixels[(y - 1) * sw + x];
+                sum += Math.abs(Color.red(c1) - Color.red(c0))
+                        + Math.abs(Color.green(c1) - Color.green(c0))
+                        + Math.abs(Color.blue(c1) - Color.blue(c0));
             }
             rowEnergy[y] = sum / ((sw - 8) / 2f);
         }
-        for (int x = 1; x < sw - 1; x++) {
+        for (int x = 1; x < sw; x++) {
             float sum = 0;
             for (int y = 4; y < sh - 4; y += 2) {
-                sum += Math.abs(lum[y * sw + (x + 1)] - lum[y * sw + (x - 1)]);
+                int c1 = smallPixels[y * sw + x];
+                int c0 = smallPixels[y * sw + (x - 1)];
+                sum += Math.abs(Color.red(c1) - Color.red(c0))
+                        + Math.abs(Color.green(c1) - Color.green(c0))
+                        + Math.abs(Color.blue(c1) - Color.blue(c0));
             }
             colEnergy[x] = sum / ((sh - 8) / 2f);
         }
 
         float bestScore = 0;
-        Rect bestRect = null;
+        Rect coarseRect = null;
 
-        // 1. Prioritize full-width mobile boards (x=0, size=sw) with fine 2px y-step
         int minFull = Math.round(sw * 0.85f);
         for (int size = sw; size >= minFull; size -= 4) {
             float sq = size / 8f;
             int x = (sw - size) / 2;
             for (int y = 0; y <= sh - size; y += 2) {
-                if (scaledIgnore != null && Rect.intersects(scaledIgnore, new Rect(x, y, x + size, y + size))) {
-                    // Only skip if overlay covers >30% of the candidate board
-                    Rect inter = new Rect();
-                    if (inter.setIntersect(scaledIgnore, new Rect(x, y, x + size, y + size))) {
-                        if (inter.width() * inter.height() > size * size * 0.30f) continue;
-                    }
-                }
+                if (overlapsTooMuch(scaledIgnore, x, y, size)) continue;
                 float yScore = 0;
                 for (int k = 0; k <= 8; k++) {
                     int gy = Math.round(y + k * sq);
                     float peak = 0;
                     for (int d = -1; d <= 1; d++) {
-                        int idx = Math.max(0, Math.min(sh - 1, gy + d));
+                        int idx = clamp(gy + d, 0, sh - 1);
                         if (rowEnergy[idx] > peak) peak = rowEnergy[idx];
                     }
                     yScore += peak;
                 }
-                if (yScore < 45f) continue;
+                if (yScore < 60f) continue;
 
-                float evenSum = 0, oddSum = 0;
-                for (int r = 2; r <= 5; r++) {
-                    for (int c = 0; c < 8; c++) {
-                        int sx = Math.min(sw - 1, Math.round(x + (c + 0.14f) * sq));
-                        int sy = Math.min(sh - 1, Math.round(y + (r + 0.14f) * sq));
-                        float l = lum[sy * sw + sx];
-                        if ((r + c) % 2 == 0) evenSum += l;
-                        else oddSum += l;
-                    }
-                }
-                float parity = Math.abs(evenSum / 16f - oddSum / 16f);
+                float parity = sampleParity(smallPixels, sw, sh, x, y, sq);
                 if (parity < 14f) continue;
 
                 float total = yScore * (1f + parity / 45f);
                 if (total > bestScore) {
                     bestScore = total;
-                    bestRect = new Rect(
+                    coarseRect = new Rect(
                             Math.round(x / scale),
                             Math.round(y / scale),
                             Math.round((x + size) / scale),
@@ -126,58 +113,179 @@ public class BoardDetector {
             }
         }
 
-        if (bestRect != null) return bestRect;
-
-        // 2. General fallback search for smaller / tablet / windowed boards
-        int maxDim = Math.min(sw, sh);
-        int minSize = Math.max(120, Math.round(maxDim * 0.45f));
-        int maxSize = Math.round(maxDim * 0.98f);
-
-        for (int size = minSize; size <= maxSize; size += 8) {
-            float sq = size / 8f;
-            for (int y = 0; y <= sh - size; y += 6) {
-                float yScore = 0;
-                for (int k = 1; k < 8; k++) {
-                    int gy = Math.round(y + k * sq);
-                    if (gy >= 0 && gy < sh) yScore += rowEnergy[gy];
-                }
-                if (yScore < 40f) continue;
-
-                for (int x = 0; x <= sw - size; x += 6) {
-                    float xScore = 0;
+        if (coarseRect == null) {
+            int maxDim = Math.min(sw, sh);
+            int minSize = Math.max(120, Math.round(maxDim * 0.45f));
+            int maxSize = Math.round(maxDim * 0.98f);
+            for (int size = minSize; size <= maxSize; size += 8) {
+                float sq = size / 8f;
+                for (int y = 0; y <= sh - size; y += 6) {
+                    float yScore = 0;
                     for (int k = 1; k < 8; k++) {
-                        int gx = Math.round(x + k * sq);
-                        if (gx >= 0 && gx < sw) xScore += colEnergy[gx];
+                        yScore += rowEnergy[clamp(Math.round(y + k * sq), 0, sh - 1)];
                     }
-                    if (xScore < 40f) continue;
-
-                    float evenSum = 0, oddSum = 0;
-                    for (int r = 0; r < 8; r++) {
-                        for (int c = 0; c < 8; c++) {
-                            int sx = Math.min(sw - 1, Math.round(x + (c + 0.14f) * sq));
-                            int sy = Math.min(sh - 1, Math.round(y + (r + 0.14f) * sq));
-                            float l = lum[sy * sw + sx];
-                            if ((r + c) % 2 == 0) evenSum += l;
-                            else oddSum += l;
+                    if (yScore < 55f) continue;
+                    for (int x = 0; x <= sw - size; x += 6) {
+                        if (overlapsTooMuch(scaledIgnore, x, y, size)) continue;
+                        float xScore = 0;
+                        for (int k = 1; k < 8; k++) {
+                            xScore += colEnergy[clamp(Math.round(x + k * sq), 0, sw - 1)];
                         }
-                    }
-                    float parity = Math.abs(evenSum / 32f - oddSum / 32f);
-                    if (parity < 12f) continue;
-
-                    float total = (xScore + yScore) * (1f + parity / 40f);
-                    if (total > bestScore) {
-                        bestScore = total;
-                        bestRect = new Rect(
-                                Math.round(x / scale),
-                                Math.round(y / scale),
-                                Math.round((x + size) / scale),
-                                Math.round((y + size) / scale)
-                        );
+                        if (xScore < 55f) continue;
+                        float parity = sampleParity(smallPixels, sw, sh, x, y, sq);
+                        if (parity < 12f) continue;
+                        float total = (xScore + yScore) * (1f + parity / 40f);
+                        if (total > bestScore) {
+                            bestScore = total;
+                            coarseRect = new Rect(
+                                    Math.round(x / scale),
+                                    Math.round(y / scale),
+                                    Math.round((x + size) / scale),
+                                    Math.round((y + size) / scale)
+                            );
+                        }
                     }
                 }
             }
         }
-        return bestRect;
+
+        if (coarseRect == null) return null;
+
+        // Stage 2: Full-resolution 1px edge refinement around coarseRect
+        return refineBoardEdgesFullRes(bmp, coarseRect);
+    }
+
+    private static Rect refineBoardEdgesFullRes(Bitmap bmp, Rect coarse) {
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int pad = Math.max(12, Math.round(w * 0.03f));
+
+        int roiLeft = Math.max(0, coarse.left - pad);
+        int roiTop = Math.max(0, coarse.top - pad);
+        int roiRight = Math.min(w, coarse.right + pad);
+        int roiBottom = Math.min(h, coarse.bottom + pad);
+        int rw = roiRight - roiLeft;
+        int rh = roiBottom - roiTop;
+        if (rw < 100 || rh < 100) return coarse;
+
+        int[] pixels = new int[rw * rh];
+        bmp.getPixels(pixels, 0, rw, roiLeft, roiTop, rw, rh);
+
+        float[] fullRowDiff = new float[rh];
+        for (int y = 1; y < rh; y++) {
+            float sum = 0;
+            int count = 0;
+            for (int x = 4; x < rw - 4; x += 2) {
+                int c1 = pixels[y * rw + x];
+                int c0 = pixels[(y - 1) * rw + x];
+                sum += Math.abs(Color.red(c1) - Color.red(c0))
+                        + Math.abs(Color.green(c1) - Color.green(c0))
+                        + Math.abs(Color.blue(c1) - Color.blue(c0));
+                count++;
+            }
+            fullRowDiff[y] = count > 0 ? sum / count : 0f;
+        }
+
+        float[] fullColDiff = new float[rw];
+        for (int x = 1; x < rw; x++) {
+            float sum = 0;
+            int count = 0;
+            for (int y = 4; y < rh - 4; y += 2) {
+                int c1 = pixels[y * rw + x];
+                int c0 = pixels[y * rw + (x - 1)];
+                sum += Math.abs(Color.red(c1) - Color.red(c0))
+                        + Math.abs(Color.green(c1) - Color.green(c0))
+                        + Math.abs(Color.blue(c1) - Color.blue(c0));
+                count++;
+            }
+            fullColDiff[x] = count > 0 ? sum / count : 0f;
+        }
+
+        int baseSize = coarse.width();
+        int baseY = coarse.top - roiTop;
+        int baseX = coarse.left - roiLeft;
+        boolean isFullWidth = (coarse.left <= 4 && coarse.width() >= w - 8);
+
+        int bestX = baseX, bestY = baseY, bestSize = baseSize;
+        float bestScore = -1f;
+
+        int minS = Math.max(80, baseSize - pad);
+        int maxS = Math.min(Math.min(rw, rh), baseSize + pad);
+        int xStart = isFullWidth ? 0 : Math.max(0, baseX - pad);
+        int xEnd = isFullWidth ? Math.min(4, rw - minS) : Math.min(rw - minS, baseX + pad);
+
+        for (int size = minS; size <= maxS; size++) {
+            float sq = size / 8f;
+            int maxY = Math.min(rh - size, baseY + pad);
+            int minY = Math.max(0, baseY - pad);
+            for (int y = minY; y <= maxY; y++) {
+                float yScore = 0;
+                for (int k = 0; k <= 8; k++) {
+                    int gy = clamp(Math.round(y + k * sq), 0, rh - 1);
+                    yScore += fullRowDiff[gy];
+                }
+                if (yScore < bestScore * 0.65f) continue;
+
+                for (int x = xStart; x <= xEnd; x++) {
+                    if (x + size > rw) continue;
+                    float xScore = 0;
+                    if (isFullWidth) {
+                        for (int k = 1; k < 8; k++) {
+                            xScore += fullColDiff[clamp(Math.round(x + k * sq), 0, rw - 1)];
+                        }
+                    } else {
+                        for (int k = 0; k <= 8; k++) {
+                            xScore += fullColDiff[clamp(Math.round(x + k * sq), 0, rw - 1)];
+                        }
+                    }
+                    float total = yScore + xScore;
+                    if (total > bestScore) {
+                        bestScore = total;
+                        bestX = x;
+                        bestY = y;
+                        bestSize = size;
+                    }
+                }
+            }
+        }
+
+        return new Rect(
+                roiLeft + bestX,
+                roiTop + bestY,
+                roiLeft + bestX + bestSize,
+                roiTop + bestY + bestSize
+        );
+    }
+
+    private static float sampleParity(int[] pixels, int w, int h, int x, int y, float sq) {
+        float evenSum = 0, oddSum = 0;
+        int evenCnt = 0, oddCnt = 0;
+        for (int r = 2; r <= 5; r++) {
+            for (int c = 0; c < 8; c++) {
+                int sx = clamp(Math.round(x + (c + 0.14f) * sq), 0, w - 1);
+                int sy = clamp(Math.round(y + (r + 0.14f) * sq), 0, h - 1);
+                int p = pixels[sy * w + sx];
+                float l = 0.299f * Color.red(p) + 0.587f * Color.green(p) + 0.114f * Color.blue(p);
+                if ((r + c) % 2 == 0) {
+                    evenSum += l;
+                    evenCnt++;
+                } else {
+                    oddSum += l;
+                    oddCnt++;
+                }
+            }
+        }
+        if (evenCnt == 0 || oddCnt == 0) return 0f;
+        return Math.abs(evenSum / evenCnt - oddSum / oddCnt);
+    }
+
+    private static boolean overlapsTooMuch(Rect ignore, int x, int y, int size) {
+        if (ignore == null || ignore.isEmpty()) return false;
+        Rect inter = new Rect();
+        if (inter.setIntersect(ignore, new Rect(x, y, x + size, y + size))) {
+            return inter.width() * inter.height() > size * size * 0.30f;
+        }
+        return false;
     }
 
     /**
@@ -202,8 +310,6 @@ public class BoardDetector {
 
         for (int gr = 0; gr < 8; gr++) {
             for (int gc = 0; gc < 8; gc++) {
-                // Sample 4 outer corners (8% inset) to get local square background color
-                // (handles both normal squares AND highlighted last-move squares!)
                 int[] cornerR = new int[4], cornerG = new int[4], cornerB = new int[4];
                 float[][] offsets = {{0.07f, 0.07f}, {0.93f, 0.07f}, {0.07f, 0.93f}, {0.93f, 0.93f}};
                 for (int i = 0; i < 4; i++) {
@@ -275,12 +381,7 @@ public class BoardDetector {
             }
         }
 
-        boolean flipped;
-        if (forcedFlipped != null) {
-            flipped = forcedFlipped;
-        } else {
-            flipped = inferFlipped(grid);
-        }
+        boolean flipped = forcedFlipped != null ? forcedFlipped : inferFlipped(grid);
 
         RecognizedBoard result = new RecognizedBoard();
         result.flipped = flipped;
@@ -294,6 +395,67 @@ public class BoardDetector {
         }
         result.placementFen = buildPlacementFen(result.board);
         return result;
+    }
+
+    /**
+     * Rejects illegal positions (missing/duplicate kings, pawns on rank 1/8, adjacent kings, >16 pieces).
+     */
+    public static boolean isLegalPosition(char[][] board) {
+        if (board == null || board.length != 8) return false;
+        int wk = 0, bk = 0, wkR = -1, wkC = -1, bkR = -1, bkC = -1;
+        int wCount = 0, bCount = 0, wPawns = 0, bPawns = 0;
+
+        for (int r = 0; r < 8; r++) {
+            for (int c = 0; c < 8; c++) {
+                char p = board[r][c];
+                if (p == '.') continue;
+                if (Character.isUpperCase(p)) {
+                    wCount++;
+                    if (p == 'K') { wk++; wkR = r; wkC = c; }
+                    if (p == 'P') {
+                        wPawns++;
+                        if (r == 0 || r == 7) return false;
+                    }
+                } else {
+                    bCount++;
+                    if (p == 'k') { bk++; bkR = r; bkC = c; }
+                    if (p == 'p') {
+                        bPawns++;
+                        if (r == 0 || r == 7) return false;
+                    }
+                }
+            }
+        }
+
+        if (wk != 1 || bk != 1) return false;
+        if (wCount > 16 || bCount > 16 || wPawns > 8 || bPawns > 8) return false;
+        if (Math.abs(wkR - bkR) <= 1 && Math.abs(wkC - bkC) <= 1) return false;
+        return true;
+    }
+
+    public static boolean isLegalFen(String fen) {
+        if (fen == null || fen.trim().isEmpty()) return false;
+        String[] parts = fen.trim().split("\\s+");
+        String[] rows = parts[0].split("/");
+        if (rows.length != 8) return false;
+        char[][] board = new char[8][8];
+        for (int r = 0; r < 8; r++) {
+            int c = 0;
+            for (int i = 0; i < rows[r].length(); i++) {
+                char ch = rows[r].charAt(i);
+                if (Character.isDigit(ch)) {
+                    int emp = ch - '0';
+                    for (int k = 0; k < emp && c < 8; k++) board[r][c++] = '.';
+                } else if ("pnbrqkPNBRQK".indexOf(ch) >= 0) {
+                    if (c >= 8) return false;
+                    board[r][c++] = ch;
+                } else {
+                    return false;
+                }
+            }
+            if (c != 8) return false;
+        }
+        return isLegalPosition(board);
     }
 
     private static boolean inferFlipped(char[][] grid) {
