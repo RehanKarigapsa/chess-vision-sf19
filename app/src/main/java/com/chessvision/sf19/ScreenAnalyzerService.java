@@ -161,8 +161,10 @@ public class ScreenAnalyzerService extends Service {
         }
     }
 
+    private MediaProjection.Callback projectionCallback;
+
     private void startCapture(int resultCode, Intent resultData) {
-        stopCapture();
+        stopCaptureInternal(false);
         if (resultData == null) {
             emitStatus("Screen share permission missing", false);
             return;
@@ -187,6 +189,18 @@ public class ScreenAnalyzerService extends Service {
         bgThread = new HandlerThread("SF19ScreenPoller");
         bgThread.start();
         bgHandler = new Handler(bgThread.getLooper());
+
+        // Android 14+ (API 34+) requires registerCallback() BEFORE createVirtualDisplay()
+        projectionCallback = new MediaProjection.Callback() {
+            @Override
+            public void onStop() {
+                mainHandler.post(() -> {
+                    stopCapture();
+                    stopSelf();
+                });
+            }
+        };
+        mediaProjection.registerCallback(projectionCallback, bgHandler);
 
         imageReader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2);
         virtualDisplay = mediaProjection.createVirtualDisplay(
@@ -312,8 +326,15 @@ public class ScreenAnalyzerService extends Service {
     }
 
     private void stopCapture() {
+        stopCaptureInternal(true);
+    }
+
+    private void stopCaptureInternal(boolean emitStopped) {
         running = false;
-        if (bgHandler != null) bgHandler.removeCallbacksAndMessages(null);
+        if (bgHandler != null) {
+            bgHandler.removeCallbacksAndMessages(null);
+            bgHandler = null;
+        }
         if (bgThread != null) {
             bgThread.quitSafely();
             bgThread = null;
@@ -327,11 +348,21 @@ public class ScreenAnalyzerService extends Service {
             imageReader = null;
         }
         if (mediaProjection != null) {
-            mediaProjection.stop();
+            if (projectionCallback != null) {
+                try {
+                    mediaProjection.unregisterCallback(projectionCallback);
+                } catch (Exception ignored) {}
+                projectionCallback = null;
+            }
+            try {
+                mediaProjection.stop();
+            } catch (Exception ignored) {}
             mediaProjection = null;
         }
         mainHandler.post(() -> overlayManager.hide());
-        emitStatus("Screen share stopped", false);
+        if (emitStopped) {
+            emitStatus("Screen share stopped", false);
+        }
     }
 
     private void createNotificationChannel() {

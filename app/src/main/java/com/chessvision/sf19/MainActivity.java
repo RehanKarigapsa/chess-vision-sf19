@@ -97,6 +97,37 @@ public class MainActivity extends Activity implements StockfishEngine.Listener {
         engine.setListener(this);
         engine.start();
         triggerAnalysis();
+
+        checkAndShowCrashDialog();
+    }
+
+    private void checkAndShowCrashDialog() {
+        final String crash = ChessVisionApp.readAndClearCrash(this);
+        if (crash == null || crash.isEmpty()) return;
+
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        TextView tv = new TextView(this);
+        tv.setText(crash);
+        tv.setTextColor(Color.parseColor("#F1F3F5"));
+        tv.setTextSize(11.5f);
+        tv.setTypeface(android.graphics.Typeface.MONOSPACE);
+        tv.setPadding(36, 24, 36, 24);
+        tv.setTextIsSelectable(true);
+        scroll.addView(tv);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Previous Crash Log")
+                .setView(scroll)
+                .setPositiveButton("Copy", (d, w) -> {
+                    android.content.ClipboardManager cm =
+                            (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("Crash Log", crash));
+                        Toast.makeText(this, "Crash log copied", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("Dismiss", null)
+                .show();
     }
 
     private void setupSpinners() {

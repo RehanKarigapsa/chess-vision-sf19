@@ -125,8 +125,14 @@ public class OverlayManager {
             }
         });
 
-        windowManager.addView(rootView, params);
-        showing = true;
+        try {
+            windowManager.addView(rootView, params);
+            showing = true;
+        } catch (Throwable t) {
+            ChessVisionApp.saveCrash(context, Thread.currentThread(), t);
+            rootView = null;
+            showing = false;
+        }
     }
 
     public void update(String evalText, boolean whiteAdvantage, String bestMove, int depth) {
