@@ -31,10 +31,10 @@ public class BoardDetector {
         int h = bmp.getHeight();
         if (w < 160 || h < 160) return null;
 
-        // Stage 1: Coarse scan on downscaled frame (~360px wide)
-        float scale = Math.min(1f, 360f / w);
-        int sw = Math.max(160, Math.round(w * scale));
-        int sh = Math.max(160, Math.round(h * scale));
+        // Stage 1: Resolution-independent coarse 8x8 checkerboard + grid scan (~240px wide)
+        float scale = Math.min(1f, 240f / w);
+        int sw = Math.max(120, Math.round(w * scale));
+        int sh = Math.max(120, Math.round(h * scale));
         Bitmap small = (sw == w && sh == h) ? bmp : Bitmap.createScaledBitmap(bmp, sw, sh, false);
 
         int[] smallPixels = new int[sw * sh];
@@ -51,99 +51,96 @@ public class BoardDetector {
             );
         }
 
-        float[] rowEnergy = new float[sh];
-        float[] colEnergy = new float[sw];
-        for (int y = 1; y < sh; y++) {
-            float sum = 0;
-            for (int x = 4; x < sw - 4; x += 2) {
-                int c1 = smallPixels[y * sw + x];
-                int c0 = smallPixels[(y - 1) * sw + x];
-                sum += Math.abs(Color.red(c1) - Color.red(c0))
-                        + Math.abs(Color.green(c1) - Color.green(c0))
-                        + Math.abs(Color.blue(c1) - Color.blue(c0));
-            }
-            rowEnergy[y] = sum / ((sw - 8) / 2f);
-        }
-        for (int x = 1; x < sw; x++) {
-            float sum = 0;
-            for (int y = 4; y < sh - 4; y += 2) {
-                int c1 = smallPixels[y * sw + x];
-                int c0 = smallPixels[y * sw + (x - 1)];
-                sum += Math.abs(Color.red(c1) - Color.red(c0))
-                        + Math.abs(Color.green(c1) - Color.green(c0))
-                        + Math.abs(Color.blue(c1) - Color.blue(c0));
-            }
-            colEnergy[x] = sum / ((sh - 8) / 2f);
-        }
+        int minDim = Math.min(sw, sh);
+        int minSize = Math.max(64, Math.round(minDim * 0.32f));
+        int maxSize = minDim;
 
-        float bestScore = 0;
+        float bestScore = -1f;
         Rect coarseRect = null;
 
-        int minFull = Math.round(sw * 0.85f);
-        for (int size = sw; size >= minFull; size -= 4) {
+        int[] evenR = new int[32], evenG = new int[32], evenB = new int[32];
+        int[] oddR = new int[32], oddG = new int[32], oddB = new int[32];
+
+        for (int size = maxSize; size >= minSize; size -= 6) {
             float sq = size / 8f;
-            int x = (sw - size) / 2;
-            for (int y = 0; y <= sh - size; y += 2) {
-                if (overlapsTooMuch(scaledIgnore, x, y, size)) continue;
-                float yScore = 0;
-                for (int k = 0; k <= 8; k++) {
-                    int gy = Math.round(y + k * sq);
-                    float peak = 0;
-                    for (int d = -1; d <= 1; d++) {
-                        int idx = clamp(gy + d, 0, sh - 1);
-                        if (rowEnergy[idx] > peak) peak = rowEnergy[idx];
+            int stepXY = size > sw * 0.8f ? 3 : 5;
+            for (int y = 0; y <= sh - size; y += stepXY) {
+                for (int x = 0; x <= sw - size; x += stepXY) {
+                    if (overlapsTooMuch(scaledIgnore, x, y, size)) continue;
+
+                    // Fast 4-square pre-check before sampling all 64 squares
+                    int c0 = smallPixels[clamp(Math.round(y + 3.08f * sq), 0, sh - 1) * sw + clamp(Math.round(x + 3.08f * sq), 0, sw - 1)];
+                    int c1 = smallPixels[clamp(Math.round(y + 3.08f * sq), 0, sh - 1) * sw + clamp(Math.round(x + 4.08f * sq), 0, sw - 1)];
+                    int preDist = Math.abs(Color.red(c0) - Color.red(c1))
+                            + Math.abs(Color.green(c0) - Color.green(c1))
+                            + Math.abs(Color.blue(c0) - Color.blue(c1));
+                    if (preDist < 24) continue;
+
+                    int ei = 0, oi = 0;
+                    for (int r = 0; r < 8; r++) {
+                        for (int c = 0; c < 8; c++) {
+                            int sx = clamp(Math.round(x + (c + 0.08f) * sq), 0, sw - 1);
+                            int sy = clamp(Math.round(y + (r + 0.08f) * sq), 0, sh - 1);
+                            int p = smallPixels[sy * sw + sx];
+                            if ((r + c) % 2 == 0) {
+                                evenR[ei] = Color.red(p);
+                                evenG[ei] = Color.green(p);
+                                evenB[ei] = Color.blue(p);
+                                ei++;
+                            } else {
+                                oddR[oi] = Color.red(p);
+                                oddG[oi] = Color.green(p);
+                                oddB[oi] = Color.blue(p);
+                                oi++;
+                            }
+                        }
                     }
-                    yScore += peak;
-                }
-                if (yScore < 60f) continue;
 
-                float parity = sampleParity(smallPixels, sw, sh, x, y, sq);
-                if (parity < 14f) continue;
+                    Arrays.sort(evenR); Arrays.sort(evenG); Arrays.sort(evenB);
+                    Arrays.sort(oddR); Arrays.sort(oddG); Arrays.sort(oddB);
+                    int lr = evenR[16], lg = evenG[16], lb = evenB[16];
+                    int dr = oddR[16], dg = oddG[16], db = oddB[16];
 
-                float total = yScore * (1f + parity / 45f);
-                if (total > bestScore) {
-                    bestScore = total;
-                    coarseRect = new Rect(
-                            Math.round(x / scale),
-                            Math.round(y / scale),
-                            Math.round((x + size) / scale),
-                            Math.round((y + size) / scale)
-                    );
-                }
-            }
-        }
+                    float bgDist = (float) Math.sqrt((lr - dr) * (lr - dr) + (lg - dg) * (lg - dg) + (lb - db) * (lb - db));
+                    if (bgDist < 28f) continue;
 
-        if (coarseRect == null) {
-            int maxDim = Math.min(sw, sh);
-            int minSize = Math.max(120, Math.round(maxDim * 0.45f));
-            int maxSize = Math.round(maxDim * 0.98f);
-            for (int size = minSize; size <= maxSize; size += 8) {
-                float sq = size / 8f;
-                for (int y = 0; y <= sh - size; y += 6) {
-                    float yScore = 0;
+                    int matches = 0;
+                    for (int i = 0; i < 32; i++) {
+                        if (Math.abs(evenR[i] - lr) + Math.abs(evenG[i] - lg) + Math.abs(evenB[i] - lb) < 55) matches++;
+                        if (Math.abs(oddR[i] - dr) + Math.abs(oddG[i] - dg) + Math.abs(oddB[i] - db) < 55) matches++;
+                    }
+                    if (matches < 48) continue;
+
+                    // Measure 7x7 internal grid line sharpness inside [x, y, size, size]
+                    float gridEdge = 0f;
                     for (int k = 1; k < 8; k++) {
-                        yScore += rowEnergy[clamp(Math.round(y + k * sq), 0, sh - 1)];
+                        int gy = clamp(Math.round(y + k * sq), 1, sh - 1);
+                        int gx = clamp(Math.round(x + k * sq), 1, sw - 1);
+                        for (int cx = x + 3; cx < x + size - 3; cx += 3) {
+                            int p1 = smallPixels[gy * sw + cx];
+                            int p0 = smallPixels[(gy - 1) * sw + cx];
+                            gridEdge += Math.abs(Color.red(p1) - Color.red(p0))
+                                    + Math.abs(Color.green(p1) - Color.green(p0))
+                                    + Math.abs(Color.blue(p1) - Color.blue(p0));
+                        }
+                        for (int cy = y + 3; cy < y + size - 3; cy += 3) {
+                            int p1 = smallPixels[cy * sw + gx];
+                            int p0 = smallPixels[cy * sw + (gx - 1)];
+                            gridEdge += Math.abs(Color.red(p1) - Color.red(p0))
+                                    + Math.abs(Color.green(p1) - Color.green(p0))
+                                    + Math.abs(Color.blue(p1) - Color.blue(p0));
+                        }
                     }
-                    if (yScore < 55f) continue;
-                    for (int x = 0; x <= sw - size; x += 6) {
-                        if (overlapsTooMuch(scaledIgnore, x, y, size)) continue;
-                        float xScore = 0;
-                        for (int k = 1; k < 8; k++) {
-                            xScore += colEnergy[clamp(Math.round(x + k * sq), 0, sw - 1)];
-                        }
-                        if (xScore < 55f) continue;
-                        float parity = sampleParity(smallPixels, sw, sh, x, y, sq);
-                        if (parity < 12f) continue;
-                        float total = (xScore + yScore) * (1f + parity / 40f);
-                        if (total > bestScore) {
-                            bestScore = total;
-                            coarseRect = new Rect(
-                                    Math.round(x / scale),
-                                    Math.round(y / scale),
-                                    Math.round((x + size) / scale),
-                                    Math.round((y + size) / scale)
-                            );
-                        }
+
+                    float score = (matches / 64f) * gridEdge * (1f + bgDist / 80f);
+                    if (score > bestScore) {
+                        bestScore = score;
+                        coarseRect = new Rect(
+                                Math.round(x / scale),
+                                Math.round(y / scale),
+                                Math.round((x + size) / scale),
+                                Math.round((y + size) / scale)
+                        );
                     }
                 }
             }
