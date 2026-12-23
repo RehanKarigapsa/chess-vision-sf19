@@ -1087,13 +1087,15 @@ public class ChessGame {
                 else if (t.startsWith("[FEN \"") && t.endsWith("\"]")) fenHeader = t.substring(6, t.length() - 2);
                 continue;
             }
-            body.append(' ').append(t);
+            body.append('\n').append(t);
         }
         if (fenHeader != null) {
             this.initialFen = fenHeader;
             loadFen(fenHeader);
         }
-        String raw = body.toString().replaceAll("\\{[^}]*\\}", " ");
+        String raw = body.toString()
+                .replaceAll(";[^\\r\\n]*", " ")
+                .replaceAll("\\{[^}]*\\}", " ");
         StringBuilder clean = new StringBuilder();
         int parenDepth = 0;
         for (int i = 0; i < raw.length(); i++) {
@@ -1139,6 +1141,9 @@ public class ChessGame {
         if (eq >= 0 && eq + 1 < san.length()) {
             promo = Character.toLowerCase(san.charAt(eq + 1));
             san = san.substring(0, eq);
+        } else if (san.length() >= 3 && "QRBN".indexOf(san.charAt(san.length() - 1)) >= 0) {
+            promo = Character.toLowerCase(san.charAt(san.length() - 1));
+            san = san.substring(0, san.length() - 1);
         }
         char pieceType = 'P';
         if (!san.isEmpty() && Character.isUpperCase(san.charAt(0)) && "KQRBN".indexOf(san.charAt(0)) >= 0) {

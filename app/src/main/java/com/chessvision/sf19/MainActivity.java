@@ -161,6 +161,7 @@ public class MainActivity extends Activity {
     private static final int REVIEW_DONE = 3;
     private int reviewUiState = REVIEW_NONE;
     private volatile boolean reviewCancelRequested = false;
+    private final java.util.concurrent.atomic.AtomicLong reviewSessionSeq = new java.util.concurrent.atomic.AtomicLong(0);
     private boolean reviewInBackground = false;
     private int reviewProgressPct = 0;
     private String reviewBannerText = "";
@@ -176,7 +177,7 @@ public class MainActivity extends Activity {
 
     private char editorSelectedPiece = 'P';
     private String engineStatusText = "Starting Stockfish 19…";
-    private String versionName = "2.8.0";
+    private String versionName = "2.8.1";
 
     // UI Views
     private FrameLayout rootFrame;
@@ -287,6 +288,7 @@ public class MainActivity extends Activity {
             txt = readTextFromUri(intent.getData());
         }
         if (txt != null && !txt.trim().isEmpty()) {
+            intent.setAction(null);
             openSharedPgnInAnalyzeGame(txt);
         }
     }
@@ -307,6 +309,7 @@ public class MainActivity extends Activity {
 
         // Clean up any existing floating window, drawer, report dialog, or running review
         this.reviewCancelRequested = true;
+        this.reviewSessionSeq.incrementAndGet();
         this.analysisRunning = false;
         this.eveRunning = false;
         this.retryActive = false;
@@ -3234,6 +3237,7 @@ public class MainActivity extends Activity {
                     this, M3Expressive.surfaceLow(), M3Expressive.outlineVariant(), 1f, 22f));
             stopBtn.setOnClickListener(v -> {
                 this.reviewCancelRequested = true;
+                this.reviewSessionSeq.incrementAndGet();
                 if (this.engine != null) this.engine.setReportActive(false);
                 this.reviewUiState = REVIEW_SETUP;
                 if (this.reviewBanner != null) this.reviewBanner.setVisibility(View.GONE);
@@ -3900,6 +3904,7 @@ public class MainActivity extends Activity {
         this.analysisRunning = false;
         if (this.engine != null) this.engine.setReportActive(true);
         this.reviewCancelRequested = false;
+        final long sessionId = this.reviewSessionSeq.incrementAndGet();
         this.reviewInBackground = false;
         this.reviewUiState = REVIEW_RUNNING;
         this.reviewProgressPct = 0;
@@ -3940,7 +3945,7 @@ public class MainActivity extends Activity {
 
                 StockfishEngine.AnalysisLine carriedLine = null;
                 for (int i = 0; i < total; i++) {
-                    if (reviewCancelRequested) return;
+                    if (reviewCancelRequested || reviewSessionSeq.get() != sessionId) return;
                     String uci = movesCopy.get(i);
                     boolean white = sim.isWhiteTurn();
                     String fenBefore = sim.getFen();
@@ -3959,6 +3964,7 @@ public class MainActivity extends Activity {
                     StockfishEngine.AnalysisLine bestBefore = (carriedLine != null && !smartAnalysis)
                             ? carriedLine
                             : engine.evaluatePositionSync(fenBefore, evalD, evalT, useTime, linesCount);
+                    if (reviewCancelRequested || reviewSessionSeq.get() != sessionId) return;
                     String bestUci = (bestBefore != null && bestBefore.bestMoveUci != null) ? bestBefore.bestMoveUci : uci;
                     String bestSan = sim.uciToSan(bestUci);
                     String bestPv = (bestBefore != null && bestBefore.pv != null) ? bestBefore.pv : bestUci;
@@ -3970,6 +3976,7 @@ public class MainActivity extends Activity {
                     sim.makeUciMove(uci);
 
                     StockfishEngine.AnalysisLine afterLine = engine.evaluatePositionSync(sim.getFen(), evalD, evalT, useTime, linesCount);
+                    if (reviewCancelRequested || reviewSessionSeq.get() != sessionId) return;
                     carriedLine = afterLine;
                     int evalAfter = (afterLine != null && afterLine.scoreMate != null)
                             ? (afterLine.scoreMate > 0 ? 1500 : -1500)
@@ -4036,7 +4043,7 @@ public class MainActivity extends Activity {
                     final String fBest = bestUci;
                     final GameAnalyzer.MoveReport fMr = mr;
                     uiHandler.post(() -> {
-                        if (reviewCancelRequested || isFinishing() || isDestroyed()) return;
+                        if (reviewCancelRequested || reviewSessionSeq.get() != sessionId || isFinishing() || isDestroyed()) return;
                         int[] fr = ChessGame.parseSq(fUci.substring(0, 2));
                         int[] to = ChessGame.parseSq(fUci.substring(2, 4));
                         char mp = fr != null ? game.getPiece(fr[0], fr[1]) : '.';
@@ -4059,7 +4066,7 @@ public class MainActivity extends Activity {
                     });
                 }
 
-                if (reviewCancelRequested) return;
+                if (reviewCancelRequested || reviewSessionSeq.get() != sessionId) return;
                 rep.whiteAccuracy = wCount > 0 ? wAccSum / wCount : 100.0;
                 rep.blackAccuracy = bCount > 0 ? bAccSum / bCount : 100.0;
                 rep.whiteAcpl = wCount > 0 ? (double) wLossSum / wCount : 0.0;
@@ -4071,7 +4078,7 @@ public class MainActivity extends Activity {
                 rep.annotatedPgn = pgn.toString().trim();
 
                 uiHandler.post(() -> {
-                    if (reviewCancelRequested || isFinishing() || isDestroyed()) return;
+                    if (reviewCancelRequested || reviewSessionSeq.get() != sessionId || isFinishing() || isDestroyed()) return;
                     lastReport = rep;
                     reviewUiState = REVIEW_DONE;
                     if (reviewBanner != null) reviewBanner.setVisibility(View.GONE);
@@ -4084,7 +4091,9 @@ public class MainActivity extends Activity {
                     }
                 });
             } finally {
-                if (this.engine != null) this.engine.setReportActive(false);
+                if (this.engine != null && reviewSessionSeq.get() == sessionId) {
+                    this.engine.setReportActive(false);
+                }
             }
         });
     }
