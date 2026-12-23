@@ -514,7 +514,7 @@ public class StockfishEngine {
                         handleUciLine(obj.optString("payload"));
                     } else if ("error".equals(type)) {
                         wasmReady = false;
-                        notifyStatus("Offline Fallback Engine (connect internet for SF19 WASM)", false);
+                        notifyStatus("Offline Engine Ready (Local Mode)", false);
                     }
                 } catch (Exception ignored) {}
             }

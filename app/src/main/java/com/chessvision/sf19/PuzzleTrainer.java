@@ -10,12 +10,15 @@ import java.util.Arrays;
 import java.util.List;
 
 /**
- * Tactical, Checkmate, Opening Trap, and Threat Training system
+ * Offline Tactical, Checkmate, Opening Trap, and Threat Training system
+ * (with Lichess-style Puzzle Streak & Puzzle Storm high-score tracking)
  * using real chess positions and validated UCI solution lines.
  */
 public final class PuzzleTrainer {
 
     private static final String KEY_PUZZLE_STATS = "puzzle_stats_v1";
+    private static final String KEY_BEST_STREAK = "puzzle_best_streak_v1";
+    private static final String KEY_BEST_STORM = "puzzle_best_storm_v1";
 
     public static class Puzzle {
         public final String id;
@@ -69,7 +72,23 @@ public final class PuzzleTrainer {
             new Puzzle("p8", "Mate in 2: Anastasia's Pattern", "Mate", "Hard",
                     "5rk1/4nppp/8/8/8/5N2/5PPP/3R2K1 w - - 0 1",
                     Arrays.asList("d1d8", "f8d8"),
-                    "Force the back-rank exchange.")
+                    "Force the back-rank exchange."),
+            new Puzzle("p9", "Back Rank Rook Exchange", "Mate", "Easy",
+                    "3r2k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1",
+                    Arrays.asList("d1d8"),
+                    "Trade rooks when the enemy king has no escape square."),
+            new Puzzle("p10", "Morphy's Opera Mate in 2", "Mate", "Hard",
+                    "4kb1r/p2n1ppp/4q3/4p1B1/4P3/1Q6/PPP2PPP/2KR4 w k - 0 15",
+                    Arrays.asList("b3b8", "d7b8", "d1d8"),
+                    "Sacrifice the Queen on b8 to force a legendary back-rank mate!"),
+            new Puzzle("p11", "Ladder Mate Finish", "Mate", "Easy",
+                    "6k1/R7/8/8/8/8/6PP/1R4K1 w - - 0 1",
+                    Arrays.asList("b1b8"),
+                    "Cut off the 7th rank with one rook and mate on the 8th."),
+            new Puzzle("p12", "Royal Queen Fork", "Tactics", "Easy",
+                    "8/2q1k3/8/8/8/4N3/8/6K1 w - - 0 1",
+                    Arrays.asList("e3d5"),
+                    "Fork the King on e7 and the Queen on c7.")
     );
 
     private PuzzleTrainer() {}
@@ -97,8 +116,25 @@ public final class PuzzleTrainer {
             obj.put("wins", wins);
             obj.put("streak", streak);
             obj.put("solvedIds", solvedIds);
-            prefs.edit().putString(KEY_PUZZLE_STATS, obj.toString()).apply();
+            SharedPreferences.Editor ed = prefs.edit().putString(KEY_PUZZLE_STATS, obj.toString());
+            int bestStreak = prefs.getInt(KEY_BEST_STREAK, 0);
+            if (streak > bestStreak) ed.putInt(KEY_BEST_STREAK, streak);
+            ed.apply();
         } catch (Exception ignored) {}
+    }
+
+    public static int getBestStreak(SharedPreferences prefs) {
+        return prefs == null ? 0 : prefs.getInt(KEY_BEST_STREAK, 0);
+    }
+
+    public static void recordStormScore(SharedPreferences prefs, int score) {
+        if (prefs == null) return;
+        int best = prefs.getInt(KEY_BEST_STORM, 0);
+        if (score > best) prefs.edit().putInt(KEY_BEST_STORM, score).apply();
+    }
+
+    public static int getBestStorm(SharedPreferences prefs) {
+        return prefs == null ? 0 : prefs.getInt(KEY_BEST_STORM, 0);
     }
 
     public static String getStatsSummary(SharedPreferences prefs) {
@@ -108,7 +144,10 @@ public final class PuzzleTrainer {
             int total = obj.optInt("total", 0);
             int wins = obj.optInt("wins", 0);
             int streak = obj.optInt("streak", 0);
-            return "Solved: " + wins + " / " + total + " · Streak: " + streak;
+            int bestStreak = getBestStreak(prefs);
+            int bestStorm = getBestStorm(prefs);
+            return "Solved: " + wins + " / " + total + " · Streak: " + streak
+                    + " (Best: " + bestStreak + ") · Storm: " + bestStorm;
         } catch (Exception e) {
             return "Solved: 0 / 0 · Streak: 0";
         }
