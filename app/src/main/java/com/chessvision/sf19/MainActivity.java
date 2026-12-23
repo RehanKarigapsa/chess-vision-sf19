@@ -167,7 +167,7 @@ public class MainActivity extends Activity {
 
     private char editorSelectedPiece = 'P';
     private String engineStatusText = "Starting Stockfish 19…";
-    private String versionName = "2.4.0";
+    private String versionName = "2.4.2";
 
     // UI Views
     private FrameLayout rootFrame;
@@ -781,7 +781,19 @@ public class MainActivity extends Activity {
 
         this.rootFrame.addView(rootCol);
         buildNavigationDrawer();
+        this.rootFrame.setOnApplyWindowInsetsListener((v, insets) -> {
+            int top = insets.getSystemWindowInsetTop();
+            int bottom = insets.getSystemWindowInsetBottom();
+            int left = insets.getSystemWindowInsetLeft();
+            int right = insets.getSystemWindowInsetRight();
+            rootCol.setPadding(left, top, right, bottom);
+            if (drawerPanel != null) {
+                drawerPanel.setPadding(dp(16), top + dp(14), dp(16), bottom + dp(14));
+            }
+            return insets;
+        });
         setContentView(this.rootFrame);
+        this.rootFrame.requestApplyInsets();
     }
 
     private LinearLayout buildEditorBar() {
@@ -862,6 +874,7 @@ public class MainActivity extends Activity {
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         tv.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
         tv.setGravity(Gravity.CENTER);
+        tv.setSingleLine(true);
         tv.setPadding(dp(10), dp(7), dp(10), dp(7));
         tv.setBackground(M3Expressive.ripplePill(this, bg, Color.argb(60, 255, 255, 255)));
         tv.setOnClickListener(click);
@@ -970,61 +983,25 @@ public class MainActivity extends Activity {
             setDrawerOpen(false);
             triggerAnalysisIfActive();
         }));
-        list.addView(makeDrawerItem(16, "📈", "Analyze Game", v -> {
+        list.addView(makeDrawerItem(1, "♟", "Play", v -> {
+            setDrawerOpen(false);
+            showPlayHubDialog();
+        }));
+        list.addView(makeDrawerItem(2, "📈", "Analyze Game", v -> {
             setDrawerOpen(false);
             analysisGame();
         }));
-        list.addView(makeDrawerItem(1, "🤖", "Play vs Chess Bots", v -> {
-            setDrawerOpen(false);
-            showBotPickerDialog();
-        }));
-        list.addView(makeDrawerItem(2, "📊", "Game Report (PGN Analysis)", v -> {
-            setDrawerOpen(false);
-            runGameReport();
-        }));
-        list.addView(makeDrawerItem(3, "🎯", "Openings & Traps", v -> {
-            setDrawerOpen(false);
-            showOpeningsDialog();
-        }));
-        list.addView(makeDrawerItem(4, "⚡", "Tactical Training", v -> {
-            setDrawerOpen(false);
-            showPuzzlePickerDialog();
-        }));
-        list.addView(makeDrawerItem(5, "✏", "Board Editor", v -> {
-            setAppMode(MODE_EDITOR, 5);
+        list.addView(makeDrawerItem(3, "✏", "Board Editor / Scan", v -> {
+            setAppMode(MODE_EDITOR, 3);
             setDrawerOpen(false);
         }));
-        list.addView(makeDrawerItem(6, "📷", "Screen Vision (Capture)", v -> {
-            setDrawerOpen(false);
-            startScreenVision();
-        }));
-        list.addView(makeDrawerItem(7, "🖼", "Photo / Camera Board Scan", v -> {
-            setDrawerOpen(false);
-            showPhotoRecognitionDialog();
-        }));
-        list.addView(makeDrawerItem(8, "🌐", "Lichess, Chess.com & PGN", v -> {
-            setDrawerOpen(false);
-            showLichessAndImportDialog();
-        }));
-        list.addView(makeDrawerItem(9, "🗂", "Games Archive", v -> {
+        list.addView(makeDrawerItem(4, "🗂", "Games Archive", v -> {
             setDrawerOpen(false);
             showArchiveDialog();
         }));
-        list.addView(makeDrawerItem(10, "📌", "Position Library (FEN)", v -> {
+        list.addView(makeDrawerItem(5, "🎯", "Openings / Traps", v -> {
             setDrawerOpen(false);
-            showPositionLibraryDialog();
-        }));
-        list.addView(makeDrawerItem(11, "🎲", "Chess960 (Fischer Random)", v -> {
-            setDrawerOpen(false);
-            showChess960Dialog();
-        }));
-        list.addView(makeDrawerItem(12, "⚔", "Engine vs Engine Match", v -> {
-            setDrawerOpen(false);
-            showEngineVsEngineDialog();
-        }));
-        list.addView(makeDrawerItem(13, "🔌", "Hardware Board (Bluetooth)", v -> {
-            setDrawerOpen(false);
-            showHardwareBoardDialog();
+            showOpeningsDialog();
         }));
 
         View div = new View(this);
@@ -1035,11 +1012,11 @@ public class MainActivity extends Activity {
         divLp.bottomMargin = dp(8);
         list.addView(div, divLp);
 
-        list.addView(makeDrawerItem(14, "⚙", "Settings & Backup", v -> {
+        list.addView(makeDrawerItem(6, "⚙", "Settings", v -> {
             setDrawerOpen(false);
             showSettingsDialog();
         }));
-        list.addView(makeDrawerItem(15, "ℹ", "About", v -> {
+        list.addView(makeDrawerItem(7, "ℹ", "About", v -> {
             setDrawerOpen(false);
             showAboutDialog();
         }));
@@ -1051,6 +1028,138 @@ public class MainActivity extends Activity {
         this.rootFrame.addView(this.drawerPanel, new FrameLayout.LayoutParams(
                 drawerW, ViewGroup.LayoutParams.MATCH_PARENT));
         highlightDrawerItem(this.activeDrawerIdx);
+    }
+
+    private void showPlayHubDialog() {
+        String[] items = {
+                "🤖  Play vs Chess Bots",
+                "⚡  Tactical Training",
+                "⚔  Engine vs Engine Match",
+                "🎲  Chess960 (Fischer Random)"
+        };
+        showM3MenuDialog("Play", items, which -> {
+            if (which == 0) showBotPickerDialog();
+            else if (which == 1) showPuzzlePickerDialog();
+            else if (which == 2) showEngineVsEngineDialog();
+            else showChess960Dialog();
+        });
+    }
+
+    private interface OnM3MenuClick {
+        void onClick(int index);
+    }
+
+    private void showM3MenuDialog(String title, String[] items, OnM3MenuClick onSelect) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(18), dp(16), dp(18), dp(14));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(M3Expressive.surfaceContainer());
+        bg.setCornerRadius(dp(26));
+        bg.setStroke(dp(1), M3Expressive.outlineVariant());
+        card.setBackground(bg);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(0, 0, 0, dp(10));
+        TextView titleTv = new TextView(this);
+        titleTv.setText(title);
+        titleTv.setTextColor(M3Expressive.onSurface());
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        titleTv.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        header.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView close = new TextView(this);
+        close.setText("✕");
+        close.setTextColor(M3Expressive.onSurfaceVariant());
+        close.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        close.setPadding(dp(8), dp(2), dp(4), dp(2));
+        header.addView(close);
+        card.addView(header);
+
+        ScrollView sc = new ScrollView(this);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        sc.addView(col);
+        card.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(card).create();
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        }
+        close.setOnClickListener(v -> dlg.dismiss());
+
+        for (int i = 0; i < items.length; i++) {
+            final int idx = i;
+            TextView row = new TextView(this);
+            row.setText(items[i]);
+            row.setTextColor(M3Expressive.onSurface());
+            row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            row.setPadding(dp(14), dp(12), dp(14), dp(12));
+            row.setBackground(M3Expressive.rippleSurface(this, M3Expressive.surfaceLow(),
+                    Color.argb(40, 255, 255, 255), 14f));
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.bottomMargin = dp(6);
+            row.setOnClickListener(v -> {
+                dlg.dismiss();
+                onSelect.onClick(idx);
+            });
+            col.addView(row, rlp);
+        }
+        dlg.show();
+    }
+
+    private void showM3MessageDialog(String title, String message, String neutralLabel, Runnable neutralAction) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(20), dp(18), dp(20), dp(16));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(M3Expressive.surfaceContainer());
+        bg.setCornerRadius(dp(26));
+        bg.setStroke(dp(1), M3Expressive.outlineVariant());
+        card.setBackground(bg);
+
+        TextView titleTv = new TextView(this);
+        titleTv.setText(title);
+        titleTv.setTextColor(M3Expressive.onSurface());
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        titleTv.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        titleTv.setPadding(0, 0, 0, dp(10));
+        card.addView(titleTv);
+
+        ScrollView sc = new ScrollView(this);
+        TextView msgTv = new TextView(this);
+        msgTv.setText(message);
+        msgTv.setTextColor(M3Expressive.onSurfaceVariant());
+        msgTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        sc.addView(msgTv);
+        card.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(260)));
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setGravity(Gravity.END);
+        btnRow.setPadding(0, dp(12), 0, 0);
+
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(card).create();
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        }
+
+        if (neutralLabel != null && neutralAction != null) {
+            TextView nBtn = makeSmallPill(neutralLabel, M3Expressive.surfaceHigh(), M3Expressive.onSurface(), v -> {
+                dlg.dismiss();
+                neutralAction.run();
+            });
+            LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            nlp.rightMargin = dp(8);
+            btnRow.addView(nBtn, nlp);
+        }
+        TextView okBtn = makeSmallPill("OK", M3Expressive.primary(), M3Expressive.onPrimary(), v -> dlg.dismiss());
+        okBtn.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        btnRow.addView(okBtn);
+        card.addView(btnRow);
+        dlg.show();
     }
 
     private LinearLayout makeDrawerItem(int idx, String icon, String title, View.OnClickListener click) {
@@ -1483,6 +1592,9 @@ public class MainActivity extends Activity {
         optList.add("Copy / Share PGN");
         optList.add("Game Report (Analyze All Moves)");
         optList.add("Save Position to Library");
+        optList.add("Position Library (FEN)");
+        optList.add("Screen Vision (Live Capture)");
+        optList.add("Photo / Camera Board Scan");
         optList.add("Annotation Mode: " + (boardView.isAnnotationMode() ? "ON (Tap to exit)" : "OFF"));
         optList.add("Annotation Color (Green / Red / Blue / Yellow)");
         optList.add("Undo Last Annotation");
@@ -1499,10 +1611,18 @@ public class MainActivity extends Activity {
         }
         optList.add("Engine & Board Settings");
         String[] opts = optList.toArray(new String[0]);
-        new AlertDialog.Builder(this)
-                .setTitle("Board & Analysis Options")
-                .setItems(opts, (d, which) -> {
+        showM3MenuDialog("Board & Analysis Options", opts, which -> {
                     String sel = opts[which];
+                    if (sel.equals("Position Library (FEN)")) {
+                        showPositionLibraryDialog();
+                        return;
+                    } else if (sel.equals("Screen Vision (Live Capture)")) {
+                        startScreenVision();
+                        return;
+                    } else if (sel.equals("Photo / Camera Board Scan")) {
+                        showPhotoRecognitionDialog();
+                        return;
+                    }
                     if (sel.startsWith("New Game")) {
                         retryActive = false;
                         eveRunning = false;
@@ -1571,8 +1691,7 @@ public class MainActivity extends Activity {
                     } else {
                         showSettingsDialog();
                     }
-                })
-                .show();
+                });
     }
 
     // ==================== GAME REPORT ====================
@@ -1830,7 +1949,7 @@ public class MainActivity extends Activity {
                                 forwardUci.clear();
                                 boardView.setFlipped(!game.isWhiteTurn());
                                 puzzleBannerText.setText(activePuzzle.title + " (" + (game.isWhiteTurn() ? "White" : "Black") + " to move)");
-                                setAppMode(MODE_PUZZLE, 4);
+                                setAppMode(MODE_PUZZLE, 1);
                             }).show();
                 })
                 .show();
@@ -3765,7 +3884,7 @@ public class MainActivity extends Activity {
                 if (finalFen != null && game.loadFen(finalFen)) {
                     playedUci.clear();
                     forwardUci.clear();
-                    setAppMode(MODE_EDITOR, 5);
+                    setAppMode(MODE_EDITOR, 3);
                     Toast.makeText(this, sourceLabel + " loaded into Board Editor — verify & tap Analyze", Toast.LENGTH_LONG).show();
                 } else {
                     Toast.makeText(this, "Could not reliably detect a chessboard in " + sourceLabel, Toast.LENGTH_LONG).show();
@@ -3873,17 +3992,12 @@ public class MainActivity extends Activity {
     }
 
     private void showAboutDialog() {
-        new AlertDialog.Builder(this)
-                .setTitle("Chess Vision SF19 v" + versionName)
-                .setMessage("Complete Android Chess Analysis, Bots, Offline Opening Explorer, Trap Trainer, Tactical Training, Game Reports, Chess960, EvE, Lichess/Chess.com Import & Screen/Photo Vision.\n\nEngine: " + engineStatusText)
-                .setNeutralButton("Data Sources & Licenses", (d, w) ->
-                        new AlertDialog.Builder(this)
-                                .setTitle("Data Sources & Licenses")
-                                .setMessage(dataRepo.getSourcesAndLicensesText())
-                                .setPositiveButton("OK", null)
-                                .show())
-                .setPositiveButton("OK", null)
-                .show();
+        showM3MessageDialog(
+                "Chess Vision SF19 v" + versionName,
+                "Complete Android Chess Analysis, Bots, Offline Opening Explorer, Trap Trainer, Tactical Training, Game Reports, Chess960, EvE, Lichess/Chess.com Import & Screen/Photo Vision.\n\nEngine: " + engineStatusText,
+                "Data Sources & Licenses",
+                () -> showM3MessageDialog("Data Sources & Licenses",
+                        dataRepo.getSourcesAndLicensesText(), null, null));
     }
 
     private void sharePgn(String pgn) {
