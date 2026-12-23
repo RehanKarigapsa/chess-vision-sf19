@@ -76,9 +76,26 @@ jobs:
       - name: Download Default Lossless Background Music (Google Drive)
         run: |
           set -e
-          pip install -q gdown
           mkdir -p app/src/main/res/raw
-          gdown "https://drive.google.com/uc?id=1LN_A32P5IGvEoO1wOMxA8kxSWchEVC4o" -O /tmp/bgm_raw
+          python3 - << 'PY'
+          import urllib.request, http.cookiejar, re
+
+          file_id = "1LN_A32P5IGvEoO1wOMxA8kxSWchEVC4o"
+          cj = http.cookiejar.CookieJar()
+          opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+          opener.addheaders = [("User-Agent", "Mozilla/5.0")]
+
+          url = f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t"
+          with opener.open(url, timeout=120) as resp:
+              data = resp.read()
+
+          if data[:4] == b"<htm" or data[:5] == b"<!doc" or b"<html" in data[:512].lower():
+              raise RuntimeError("Google Drive returned HTML instead of audio (check sharing permissions: Anyone with the link)")
+
+          with open("/tmp/bgm_raw", "wb") as f:
+              f.write(data)
+          print("Downloaded bytes:", len(data))
+          PY
           FILE_INFO=$(file -b /tmp/bgm_raw)
           echo "Downloaded BGM format: $FILE_INFO"
           ls -lh /tmp/bgm_raw
