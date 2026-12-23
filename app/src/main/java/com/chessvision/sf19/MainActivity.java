@@ -145,9 +145,29 @@ public class MainActivity extends Activity {
     private List<GameAnalyzer.MoveReport> retryMistakes = null;
     private int retryIdx = 0;
     private boolean retryActive = false;
+
+    // Quick / Deep / Smart Game Review state
+    private static final int REVIEW_NONE = 0;
+    private static final int REVIEW_SETUP = 1;
+    private static final int REVIEW_RUNNING = 2;
+    private static final int REVIEW_DONE = 3;
+    private int reviewUiState = REVIEW_NONE;
+    private volatile boolean reviewCancelRequested = false;
+    private boolean reviewInBackground = false;
+    private int reviewProgressPct = 0;
+    private String reviewBannerText = "";
+    private boolean quickUseTime = false;
+    private int quickDepth = 14;
+    private int quickTimeMs = 500;
+    private boolean deepUseTime = true;
+    private int deepTimeMs = 1200;
+    private int deepDepth = 18;
+    private int deepEngineLines = 1;
+    private boolean smartAnalysis = false;
+
     private char editorSelectedPiece = 'P';
     private String engineStatusText = "Starting Stockfish 19…";
-    private String versionName = "2.3.3";
+    private String versionName = "2.4.0";
 
     // UI Views
     private FrameLayout rootFrame;
@@ -171,6 +191,10 @@ public class MainActivity extends Activity {
     private LinearLayout editorBar;
     private LinearLayout puzzleBanner;
     private TextView puzzleBannerText;
+    private LinearLayout reviewBanner;
+    private TextView reviewBannerTextView;
+    private TextView whyBlunderBtn;
+    private LinearLayout gameReviewBar;
 
     // Navigation Drawer
     private View drawerScrim;
@@ -648,22 +672,87 @@ public class MainActivity extends Activity {
         this.pvCard.addView(this.evalGraphView, egLp);
         this.pvCard.setVisibility(this.pvExpanded && this.appMode != MODE_EDITOR ? View.VISIBLE : View.GONE);
 
+        // 5b. Live Game Review Banner + Why Blunder pill + Game Review Action Bar
+        this.reviewBanner = new LinearLayout(this);
+        this.reviewBanner.setOrientation(LinearLayout.HORIZONTAL);
+        this.reviewBanner.setGravity(Gravity.CENTER_VERTICAL);
+        this.reviewBanner.setPadding(dp(12), dp(8), dp(12), dp(8));
+        this.reviewBanner.setBackground(M3Expressive.roundedSurfaceWithStroke(
+                this, Color.parseColor("#162A47"), Color.parseColor("#3B6BB3"), 1f, 16f));
+        LinearLayout.LayoutParams rbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rbLp.leftMargin = dp(12);
+        rbLp.rightMargin = dp(12);
+        rbLp.bottomMargin = dp(6);
+        TextView rbIcon = new TextView(this);
+        rbIcon.setText("ℹ");
+        rbIcon.setTextColor(Color.parseColor("#7FB3FF"));
+        rbIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        rbIcon.setPadding(0, 0, dp(8), 0);
+        this.reviewBanner.addView(rbIcon);
+        this.reviewBannerTextView = new TextView(this);
+        this.reviewBannerTextView.setTextColor(Color.WHITE);
+        this.reviewBannerTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        this.reviewBanner.addView(this.reviewBannerTextView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView rbClose = new TextView(this);
+        rbClose.setText("✕");
+        rbClose.setTextColor(Color.parseColor("#B0C4DE"));
+        rbClose.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        rbClose.setPadding(dp(8), dp(2), dp(4), dp(2));
+        rbClose.setOnClickListener(v -> this.reviewBanner.setVisibility(View.GONE));
+        this.reviewBanner.addView(rbClose);
+        this.reviewBanner.setVisibility(View.GONE);
+
+        this.whyBlunderBtn = new TextView(this);
+        this.whyBlunderBtn.setText("ⓘ Why Blunder?");
+        this.whyBlunderBtn.setTextColor(Color.WHITE);
+        this.whyBlunderBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        this.whyBlunderBtn.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        this.whyBlunderBtn.setPadding(dp(12), dp(5), dp(12), dp(5));
+        this.whyBlunderBtn.setBackground(M3Expressive.rippleSurface(
+                this, Color.parseColor("#C62828"), Color.argb(60, 255, 255, 255), 14f));
+        this.whyBlunderBtn.setVisibility(View.GONE);
+        LinearLayout.LayoutParams wbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        wbLp.gravity = Gravity.END;
+        wbLp.rightMargin = dp(12);
+        wbLp.bottomMargin = dp(4);
+
+        this.gameReviewBar = new LinearLayout(this);
+        this.gameReviewBar.setOrientation(LinearLayout.HORIZONTAL);
+        this.gameReviewBar.setGravity(Gravity.CENTER_VERTICAL);
+        this.gameReviewBar.setPadding(dp(10), dp(8), dp(10), dp(8));
+        this.gameReviewBar.setBackground(M3Expressive.roundedSurfaceWithStroke(
+                this, M3Expressive.surfaceContainer(), M3Expressive.outlineVariant(), 1f, 24f));
+        LinearLayout.LayoutParams grLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        grLp.leftMargin = dp(12);
+        grLp.rightMargin = dp(12);
+        grLp.bottomMargin = dp(8);
+        this.gameReviewBar.setVisibility(View.GONE);
+
         if (isLandscape) {
             LinearLayout rightPane = new LinearLayout(this);
             rightPane.setOrientation(LinearLayout.VERTICAL);
+            rightPane.addView(this.reviewBanner, rbLp);
             rightPane.addView(infoPane);
+            rightPane.addView(this.whyBlunderBtn, wbLp);
             rightPane.addView(evalRow);
             rightPane.addView(this.puzzleBanner, pbLp);
             rightPane.addView(this.editorBar);
             rightPane.addView(this.pvCard, pvCardLp);
+            rightPane.addView(this.gameReviewBar, grLp);
 
             contentArea.addView(boardPane, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.05f));
             contentArea.addView(rightPane, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         } else {
+            boardPane.addView(this.reviewBanner, 0, rbLp);
+            boardPane.addView(this.whyBlunderBtn, wbLp);
             boardPane.addView(evalRow);
             boardPane.addView(this.puzzleBanner, pbLp);
             boardPane.addView(this.editorBar);
             boardPane.addView(this.pvCard, pvCardLp);
+            boardPane.addView(this.gameReviewBar, grLp);
             contentArea.addView(boardPane, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
@@ -1210,6 +1299,8 @@ public class MainActivity extends Activity {
         renderMoveStrip();
         renderContinuations();
         renderPvLines();
+        updateMoveBadgeAndWhyBlunder();
+        renderGameReviewBar();
     }
 
     private void updatePlayerLabels() {
@@ -1859,7 +1950,7 @@ public class MainActivity extends Activity {
             try (InputStream is = getContentResolver().openInputStream(data.getData())) {
                 String pgn = readAllStream(is);
                 if (pgn != null && !pgn.trim().isEmpty() && loadPgnOrFen(pgn)) {
-                    runGameReport();
+                    enterGameReviewSetup();
                 } else {
                     Toast.makeText(this, "Could not parse selected PGN file", Toast.LENGTH_SHORT).show();
                 }
@@ -2172,7 +2263,7 @@ public class MainActivity extends Activity {
             }
             if (loadPgnOrFen(raw)) {
                 dlg.dismiss();
-                runGameReport();
+                enterGameReviewSetup();
             }
         });
 
@@ -2219,6 +2310,715 @@ public class MainActivity extends Activity {
         tv.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
         row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         return row;
+    }
+
+    private void enterGameReviewSetup() {
+        this.analysisRunning = false;
+        if (this.engine != null) this.engine.stopAnalysis();
+        if (this.btnPlayPause != null) this.btnPlayPause.setText("▶");
+        this.lastReport = null;
+        this.reviewUiState = REVIEW_SETUP;
+        this.reviewInBackground = false;
+        this.reviewProgressPct = 0;
+        if (this.boardView != null) this.boardView.clearMoveBadge();
+        if (this.reviewBanner != null) this.reviewBanner.setVisibility(View.GONE);
+        refreshAllUi();
+    }
+
+    private void renderGameReviewBar() {
+        if (this.gameReviewBar == null) return;
+        if (this.reviewUiState == REVIEW_NONE || this.appMode == MODE_EDITOR) {
+            this.gameReviewBar.setVisibility(View.GONE);
+            return;
+        }
+        this.gameReviewBar.setVisibility(View.VISIBLE);
+        this.gameReviewBar.removeAllViews();
+        final int accentBlue = Color.parseColor("#4C8DF6");
+
+        if (this.reviewUiState == REVIEW_SETUP) {
+            this.gameReviewBar.setOrientation(LinearLayout.HORIZONTAL);
+            TextView quickBtn = new TextView(this);
+            quickBtn.setText("⚡ Quick Report");
+            quickBtn.setTextColor(Color.WHITE);
+            quickBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            quickBtn.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+            quickBtn.setGravity(Gravity.CENTER);
+            quickBtn.setSingleLine(true);
+            quickBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
+            quickBtn.setBackground(M3Expressive.rippleSurface(this, accentBlue, Color.argb(60, 255, 255, 255), 22f));
+            quickBtn.setOnClickListener(v -> startLiveGameReview(false));
+            LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+            qlp.rightMargin = dp(8);
+            this.gameReviewBar.addView(quickBtn, qlp);
+
+            TextView deepBtn = new TextView(this);
+            deepBtn.setText("⛶ Deep Report");
+            deepBtn.setTextColor(M3Expressive.onSurface());
+            deepBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            deepBtn.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+            deepBtn.setGravity(Gravity.CENTER);
+            deepBtn.setSingleLine(true);
+            deepBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
+            deepBtn.setBackground(M3Expressive.roundedSurfaceWithStroke(
+                    this, M3Expressive.surfaceLow(), M3Expressive.outlineVariant(), 1f, 22f));
+            deepBtn.setOnClickListener(v -> startLiveGameReview(true));
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+            dlp.rightMargin = dp(8);
+            this.gameReviewBar.addView(deepBtn, dlp);
+
+            TextView gearBtn = makeCircleIconBtn("⚙", M3Expressive.surfaceHigh(), M3Expressive.onSurface());
+            gearBtn.setOnClickListener(v -> showGameAnalysisSettingsDialog());
+            this.gameReviewBar.addView(gearBtn, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        } else if (this.reviewUiState == REVIEW_RUNNING) {
+            this.gameReviewBar.setOrientation(LinearLayout.HORIZONTAL);
+            TextView pctView = new TextView(this);
+            pctView.setText(this.reviewProgressPct + "%");
+            pctView.setTextColor(Color.parseColor("#FFD54F"));
+            pctView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            pctView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            pctView.setGravity(Gravity.CENTER);
+            pctView.setBackground(M3Expressive.roundedSurfaceWithStroke(
+                    this, M3Expressive.surfaceLow(), Color.parseColor("#FFD54F"), 1.5f, 21f));
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(48), dp(42));
+            plp.rightMargin = dp(8);
+            this.gameReviewBar.addView(pctView, plp);
+
+            TextView bgBtn = new TextView(this);
+            bgBtn.setText(this.reviewInBackground ? "⏳ Analyzing…" : "⊟ Do in background");
+            bgBtn.setTextColor(Color.WHITE);
+            bgBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            bgBtn.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+            bgBtn.setGravity(Gravity.CENTER);
+            bgBtn.setSingleLine(true);
+            bgBtn.setBackground(M3Expressive.rippleSurface(this, accentBlue, Color.argb(60, 255, 255, 255), 22f));
+            bgBtn.setOnClickListener(v -> {
+                this.reviewInBackground = true;
+                Toast.makeText(this, "Continuing analysis in background…", Toast.LENGTH_SHORT).show();
+                renderGameReviewBar();
+            });
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, dp(42), 1.2f);
+            blp.rightMargin = dp(8);
+            this.gameReviewBar.addView(bgBtn, blp);
+
+            TextView stopBtn = new TextView(this);
+            stopBtn.setText("■ Stop");
+            stopBtn.setTextColor(M3Expressive.onSurface());
+            stopBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            stopBtn.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+            stopBtn.setGravity(Gravity.CENTER);
+            stopBtn.setBackground(M3Expressive.roundedSurfaceWithStroke(
+                    this, M3Expressive.surfaceLow(), M3Expressive.outlineVariant(), 1f, 22f));
+            stopBtn.setOnClickListener(v -> {
+                this.reviewCancelRequested = true;
+                this.reviewUiState = REVIEW_SETUP;
+                if (this.reviewBanner != null) this.reviewBanner.setVisibility(View.GONE);
+                renderGameReviewBar();
+                Toast.makeText(this, "Game analysis stopped", Toast.LENGTH_SHORT).show();
+            });
+            this.gameReviewBar.addView(stopBtn, new LinearLayout.LayoutParams(0, dp(42), 0.9f));
+        } else if (this.reviewUiState == REVIEW_DONE && this.lastReport != null) {
+            this.gameReviewBar.setOrientation(LinearLayout.VERTICAL);
+
+            LinearLayout topRow = new LinearLayout(this);
+            topRow.setOrientation(LinearLayout.HORIZONTAL);
+            topRow.setGravity(Gravity.CENTER_VERTICAL);
+            topRow.setPadding(0, 0, 0, dp(6));
+
+            TextView accSummary = new TextView(this);
+            accSummary.setText(String.format(Locale.US, "W: %.1f%% · B: %.1f%%",
+                    lastReport.whiteAccuracy, lastReport.blackAccuracy));
+            accSummary.setTextColor(M3Expressive.onSurface());
+            accSummary.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            accSummary.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+            topRow.addView(accSummary, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            if (!lastReport.getMistakeRetryPositions().isEmpty()) {
+                TextView retryBtn = makeSmallPill("↺ Retry", accentBlue, Color.WHITE,
+                        v -> startMistakeRetry(lastReport));
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rlp.rightMargin = dp(6);
+                topRow.addView(retryBtn, rlp);
+            }
+            TextView fullBtn = makeSmallPill("📋 Full Report", M3Expressive.surfaceHigh(), M3Expressive.primary(),
+                    v -> showFullGameReportSheet(lastReport));
+            topRow.addView(fullBtn);
+            this.gameReviewBar.addView(topRow);
+
+            // Classification counts strip (like Screenshot 6)
+            int bestC = 0, excC = 0, goodC = 0, inaccC = 0, misC = 0, blunC = 0, mwC = 0;
+            for (GameAnalyzer.MoveReport m : lastReport.moves) {
+                switch (m.classification) {
+                    case BEST:
+                    case FORCED: bestC++; break;
+                    case EXCELLENT: excC++; break;
+                    case GOOD: goodC++; break;
+                    case INACCURACY: inaccC++; break;
+                    case MISTAKE: misC++; break;
+                    case BLUNDER: blunC++; break;
+                    case MISSED_WIN: mwC++; break;
+                }
+            }
+            LinearLayout countsRow = new LinearLayout(this);
+            countsRow.setOrientation(LinearLayout.HORIZONTAL);
+            countsRow.setGravity(Gravity.CENTER);
+            countsRow.addView(makeClassBadge("★", bestC, "#6DD58C"));
+            countsRow.addView(makeClassBadge("!", excC, "#4FC3F7"));
+            countsRow.addView(makeClassBadge("✓", goodC, "#81C784"));
+            countsRow.addView(makeClassBadge("?!", inaccC, "#FFD54F"));
+            countsRow.addView(makeClassBadge("?", misC, "#FFB74D"));
+            countsRow.addView(makeClassBadge("??", blunC, "#EF5350"));
+            countsRow.addView(makeClassBadge("🏆", mwC, "#CE93D8"));
+            this.gameReviewBar.addView(countsRow);
+        }
+    }
+
+    private LinearLayout makeClassBadge(String sym, int count, String hex) {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        col.setLayoutParams(lp);
+
+        TextView dot = new TextView(this);
+        dot.setText(sym);
+        dot.setTextColor(Color.WHITE);
+        dot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        dot.setTypeface(Typeface.DEFAULT_BOLD);
+        dot.setGravity(Gravity.CENTER);
+        GradientDrawable gd = new GradientDrawable();
+        gd.setShape(GradientDrawable.OVAL);
+        gd.setColor(Color.parseColor(hex));
+        dot.setBackground(gd);
+        col.addView(dot, new LinearLayout.LayoutParams(dp(24), dp(24)));
+
+        TextView num = new TextView(this);
+        num.setText(String.valueOf(count));
+        num.setTextColor(M3Expressive.onSurface());
+        num.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        num.setGravity(Gravity.CENTER);
+        col.addView(num);
+        return col;
+    }
+
+    private void showGameAnalysisSettingsDialog() {
+        final int accentBlue = Color.parseColor("#4C8DF6");
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(18), dp(16), dp(18), dp(14));
+        GradientDrawable rootBg = new GradientDrawable();
+        rootBg.setColor(M3Expressive.surfaceContainer());
+        rootBg.setCornerRadius(dp(28));
+        rootBg.setStroke(dp(1), M3Expressive.outlineVariant());
+        root.setBackground(rootBg);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(0, 0, 0, dp(12));
+        TextView title = new TextView(this);
+        title.setText("Game Analysis Settings");
+        title.setTextColor(M3Expressive.onSurface());
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        title.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView close = new TextView(this);
+        close.setText("✕");
+        close.setTextColor(M3Expressive.onSurfaceVariant());
+        close.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        header.addView(close);
+        root.addView(header);
+
+        // Quick Report card
+        LinearLayout quickCard = new LinearLayout(this);
+        quickCard.setOrientation(LinearLayout.VERTICAL);
+        quickCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+        quickCard.setBackground(M3Expressive.roundedSurfaceWithStroke(
+                this, M3Expressive.surfaceLow(), M3Expressive.outlineVariant(), 1f, 20f));
+        TextView qt = new TextView(this);
+        qt.setText("⚡ Quick Report");
+        qt.setTextColor(M3Expressive.onSurface());
+        qt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        qt.setTypeface(Typeface.DEFAULT_BOLD);
+        quickCard.addView(qt);
+        TextView qs = new TextView(this);
+        qs.setText("Fast, reliably spots big mistakes");
+        qs.setTextColor(M3Expressive.onSurfaceVariant());
+        qs.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        qs.setPadding(0, 0, 0, dp(8));
+        quickCard.addView(qs);
+
+        TextView qModePill = makeSmallPill(quickUseTime ? "Mode: Time (" + (quickTimeMs / 1000.0) + "s)" : "Mode: Depth",
+                accentBlue, Color.WHITE, null);
+        TextView qValPill = makeSmallPill(quickUseTime ? "Analysis time: " + (quickTimeMs / 1000.0) + "s  ✎" : "Analysis depth: " + quickDepth + "  ✎",
+                M3Expressive.surfaceHigh(), M3Expressive.onSurface(), null);
+        LinearLayout qBtnRow = new LinearLayout(this);
+        qBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+        qBtnRow.addView(qModePill);
+        LinearLayout.LayoutParams qvlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        qvlp.leftMargin = dp(8);
+        qBtnRow.addView(qValPill, qvlp);
+        quickCard.addView(qBtnRow);
+        LinearLayout.LayoutParams qclp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        qclp.bottomMargin = dp(10);
+        root.addView(quickCard, qclp);
+
+        // Deep Report card
+        LinearLayout deepCard = new LinearLayout(this);
+        deepCard.setOrientation(LinearLayout.VERTICAL);
+        deepCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+        deepCard.setBackground(M3Expressive.roundedSurfaceWithStroke(
+                this, M3Expressive.surfaceLow(), M3Expressive.outlineVariant(), 1f, 20f));
+        TextView dt = new TextView(this);
+        dt.setText("⛶ Deep Report");
+        dt.setTextColor(M3Expressive.onSurface());
+        dt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        dt.setTypeface(Typeface.DEFAULT_BOLD);
+        deepCard.addView(dt);
+        TextView ds = new TextView(this);
+        ds.setText("Slower, also catches small mistakes");
+        ds.setTextColor(M3Expressive.onSurfaceVariant());
+        ds.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        ds.setPadding(0, 0, 0, dp(8));
+        deepCard.addView(ds);
+
+        TextView dModePill = makeSmallPill(deepUseTime ? "Mode: Time" : "Mode: Depth", accentBlue, Color.WHITE, null);
+        TextView dValPill = makeSmallPill(deepUseTime ? ("Time: " + (deepTimeMs / 1000.0) + "s  ✎") : ("Depth: " + deepDepth + "  ✎"),
+                M3Expressive.surfaceHigh(), M3Expressive.onSurface(), null);
+        TextView dLinesPill = makeSmallPill("Lines: " + deepEngineLines + "  ✎", M3Expressive.surfaceHigh(), M3Expressive.onSurface(), null);
+        LinearLayout dBtnRow = new LinearLayout(this);
+        dBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+        dBtnRow.addView(dModePill);
+        LinearLayout.LayoutParams dvlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dvlp.leftMargin = dp(6);
+        dBtnRow.addView(dValPill, dvlp);
+        LinearLayout.LayoutParams dllp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dllp.leftMargin = dp(6);
+        dBtnRow.addView(dLinesPill, dllp);
+        deepCard.addView(dBtnRow);
+        LinearLayout.LayoutParams dclp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dclp.bottomMargin = dp(10);
+        root.addView(deepCard, dclp);
+
+        // Smart Analysis card
+        LinearLayout smartCard = new LinearLayout(this);
+        smartCard.setOrientation(LinearLayout.HORIZONTAL);
+        smartCard.setGravity(Gravity.CENTER_VERTICAL);
+        smartCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+        smartCard.setBackground(M3Expressive.roundedSurfaceWithStroke(
+                this, M3Expressive.surfaceLow(), M3Expressive.outlineVariant(), 1f, 20f));
+        LinearLayout stCol = new LinearLayout(this);
+        stCol.setOrientation(LinearLayout.VERTICAL);
+        TextView stTitle = new TextView(this);
+        stTitle.setText("✨ Smart Analysis");
+        stTitle.setTextColor(M3Expressive.onSurface());
+        stTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        stTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        stCol.addView(stTitle);
+        TextView stSub = new TextView(this);
+        stSub.setText("Automatically adjusts depth per position.");
+        stSub.setTextColor(M3Expressive.onSurfaceVariant());
+        stSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        stCol.addView(stSub);
+        smartCard.addView(stCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView smartToggle = makeSmallPill(smartAnalysis ? "ON" : "OFF",
+                smartAnalysis ? accentBlue : M3Expressive.surfaceHigh(),
+                smartAnalysis ? Color.WHITE : M3Expressive.onSurface(), null);
+        smartCard.addView(smartToggle);
+        root.addView(smartCard);
+
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(root).create();
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        }
+        close.setOnClickListener(v -> dlg.dismiss());
+        qModePill.setOnClickListener(v -> {
+            quickUseTime = !quickUseTime;
+            qModePill.setText(quickUseTime ? "Mode: Time" : "Mode: Depth");
+            qValPill.setText(quickUseTime ? ("Analysis time: " + (quickTimeMs / 1000.0) + "s  ✎") : ("Analysis depth: " + quickDepth + "  ✎"));
+        });
+        qValPill.setOnClickListener(v -> {
+            if (quickUseTime) {
+                quickTimeMs = nextInArray(new int[]{250, 500, 800, 1200}, quickTimeMs);
+                qValPill.setText("Analysis time: " + (quickTimeMs / 1000.0) + "s  ✎");
+            } else {
+                quickDepth = nextInArray(new int[]{8, 10, 12, 14, 16}, quickDepth);
+                qValPill.setText("Analysis depth: " + quickDepth + "  ✎");
+            }
+        });
+        dModePill.setOnClickListener(v -> {
+            deepUseTime = !deepUseTime;
+            dModePill.setText(deepUseTime ? "Mode: Time" : "Mode: Depth");
+            dValPill.setText(deepUseTime ? ("Time: " + (deepTimeMs / 1000.0) + "s  ✎") : ("Depth: " + deepDepth + "  ✎"));
+        });
+        dValPill.setOnClickListener(v -> {
+            if (deepUseTime) {
+                deepTimeMs = nextInArray(new int[]{600, 1200, 2000, 3000}, deepTimeMs);
+                dValPill.setText("Time: " + (deepTimeMs / 1000.0) + "s  ✎");
+            } else {
+                deepDepth = nextInArray(new int[]{14, 16, 18, 20, 22}, deepDepth);
+                dValPill.setText("Depth: " + deepDepth + "  ✎");
+            }
+        });
+        dLinesPill.setOnClickListener(v -> {
+            deepEngineLines = nextInArray(new int[]{1, 2, 3}, deepEngineLines);
+            dLinesPill.setText("Lines: " + deepEngineLines + "  ✎");
+        });
+        smartToggle.setOnClickListener(v -> {
+            smartAnalysis = !smartAnalysis;
+            smartToggle.setText(smartAnalysis ? "ON" : "OFF");
+            smartToggle.setBackground(M3Expressive.roundedSurface(this,
+                    smartAnalysis ? accentBlue : M3Expressive.surfaceHigh(), 14f));
+            smartToggle.setTextColor(smartAnalysis ? Color.WHITE : M3Expressive.onSurface());
+        });
+        dlg.show();
+    }
+
+    private void startLiveGameReview(boolean isDeep) {
+        if (this.playedUci.isEmpty()) {
+            Toast.makeText(this, "No moves to analyze.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final List<String> movesCopy = new ArrayList<>(this.playedUci);
+        final boolean useTime = isDeep ? deepUseTime : quickUseTime;
+        final int targetDepth = isDeep ? deepDepth : quickDepth;
+        final int targetTimeMs = isDeep ? deepTimeMs : quickTimeMs;
+        final int linesCount = isDeep ? deepEngineLines : 1;
+
+        this.analysisRunning = false;
+        if (this.engine != null) this.engine.stopAnalysis();
+        this.reviewCancelRequested = false;
+        this.reviewInBackground = false;
+        this.reviewUiState = REVIEW_RUNNING;
+        this.reviewProgressPct = 0;
+
+        this.reviewBannerText = useTime
+                ? String.format(Locale.US, "Game is being analyzed by time: %.1fs/move, %d engine lines", targetTimeMs / 1000.0, linesCount)
+                : String.format(Locale.US, "Game is being analyzed by depth: %d depth/move, %d engine lines", targetDepth, linesCount);
+        if (this.reviewBanner != null && this.reviewBannerTextView != null) {
+            this.reviewBannerTextView.setText(this.reviewBannerText);
+            this.reviewBanner.setVisibility(View.VISIBLE);
+        }
+
+        // Reset board to start position so we auto-play move-by-move on the board during analysis
+        this.game.reset();
+        this.playedUci.clear();
+        this.forwardUci.clear();
+        this.boardView.clearMoveBadge();
+        this.evalBarView.reset();
+        refreshAllUi();
+
+        bgExecutor.execute(() -> {
+            GameAnalyzer.GameReport rep = new GameAnalyzer.GameReport();
+            ChessGame sim = new ChessGame();
+            int total = movesCopy.size();
+            int prevCp = 20;
+            rep.evalGraphCp.add(prevCp);
+            double wAccSum = 0, bAccSum = 0;
+            long wLossSum = 0, bLossSum = 0;
+            int wCount = 0, bCount = 0;
+            double openSum = 0, midSum = 0, endSum = 0;
+            int openN = 0, midN = 0, endN = 0;
+
+            StringBuilder pgn = new StringBuilder();
+            pgn.append("[Event \"Chess Vision SF19 Game Report\"]\n\n");
+
+            for (int i = 0; i < total; i++) {
+                if (reviewCancelRequested) return;
+                String uci = movesCopy.get(i);
+                boolean white = sim.isWhiteTurn();
+                String fenBefore = sim.getFen();
+                boolean onlyOne = sim.getLegalMoves().size() == 1;
+                int evalD = useTime ? 16 : targetDepth;
+                int evalT = useTime ? targetTimeMs : 220;
+                if (smartAnalysis && sim.getLegalMoves().size() > 30) evalD = Math.min(20, evalD + 2);
+
+                StockfishEngine.AnalysisLine bestBefore = engine.evaluatePositionSync(fenBefore, evalD, evalT);
+                String bestUci = (bestBefore != null && bestBefore.bestMoveUci != null) ? bestBefore.bestMoveUci : uci;
+                String bestSan = sim.uciToSan(bestUci);
+                String bestPv = (bestBefore != null && bestBefore.pv != null) ? bestBefore.pv : bestUci;
+                int evalBefore = (bestBefore != null && bestBefore.scoreMate != null)
+                        ? (bestBefore.scoreMate > 0 ? 1500 : -1500)
+                        : ((bestBefore != null && bestBefore.scoreCp != null) ? bestBefore.scoreCp : prevCp);
+
+                String playedSan = sim.uciToSan(uci);
+                sim.makeUciMove(uci);
+
+                StockfishEngine.AnalysisLine afterLine = engine.evaluatePositionSync(sim.getFen(), evalD, evalT);
+                int evalAfter = (afterLine != null && afterLine.scoreMate != null)
+                        ? (afterLine.scoreMate > 0 ? 1500 : -1500)
+                        : ((afterLine != null && afterLine.scoreCp != null) ? afterLine.scoreCp : evalBefore);
+
+                int evalBeforeMover = white ? evalBefore : -evalBefore;
+                int evalAfterMover = white ? evalAfter : -evalAfter;
+                int loss = uci.equalsIgnoreCase(bestUci) ? 0 : Math.max(0, evalBeforeMover - evalAfterMover);
+
+                GameAnalyzer.Classification cls = GameAnalyzer.classify(loss, uci.equalsIgnoreCase(bestUci),
+                        onlyOne, evalBeforeMover, evalAfterMover);
+
+                GameAnalyzer.MoveReport mr = new GameAnalyzer.MoveReport();
+                mr.ply = i + 1;
+                mr.whiteMove = white;
+                mr.fenBefore = fenBefore;
+                mr.playedSan = playedSan;
+                mr.playedUci = uci;
+                mr.bestUci = bestUci;
+                mr.bestSan = bestSan;
+                mr.bestPv = bestPv;
+                mr.evalBeforeCp = evalBefore;
+                mr.evalAfterCp = evalAfter;
+                mr.cpLoss = loss;
+                mr.classification = cls;
+                mr.critical = loss >= 100 || cls == GameAnalyzer.Classification.MISSED_WIN;
+                mr.explanation = GameAnalyzer.buildExplanation(mr);
+                rep.moves.add(mr);
+                rep.evalGraphCp.add(evalAfter);
+
+                double moveAcc = Math.max(0.0, Math.min(100.0, 103.1668 * Math.exp(-0.0045 * loss) - 3.1668));
+                if (i < 20) { openSum += moveAcc; openN++; }
+                else if (i < 50) { midSum += moveAcc; midN++; }
+                else { endSum += moveAcc; endN++; }
+
+                if (white) {
+                    wAccSum += moveAcc; wLossSum += loss; wCount++;
+                    if (cls == GameAnalyzer.Classification.INACCURACY) rep.whiteInaccuracies++;
+                    else if (cls == GameAnalyzer.Classification.MISTAKE) rep.whiteMistakes++;
+                    else if (cls == GameAnalyzer.Classification.MISSED_WIN) rep.whiteMissedWins++;
+                    else if (cls == GameAnalyzer.Classification.BLUNDER) rep.whiteBlunders++;
+                } else {
+                    bAccSum += moveAcc; bLossSum += loss; bCount++;
+                    if (cls == GameAnalyzer.Classification.INACCURACY) rep.blackInaccuracies++;
+                    else if (cls == GameAnalyzer.Classification.MISTAKE) rep.blackMistakes++;
+                    else if (cls == GameAnalyzer.Classification.MISSED_WIN) rep.blackMissedWins++;
+                    else if (cls == GameAnalyzer.Classification.BLUNDER) rep.blackBlunders++;
+                }
+
+                if (white) pgn.append((i / 2) + 1).append(". ");
+                pgn.append(playedSan);
+                if (cls == GameAnalyzer.Classification.INACCURACY) pgn.append("?! {Best: ").append(bestSan).append("}");
+                else if (cls == GameAnalyzer.Classification.MISTAKE) pgn.append("? {Best: ").append(bestSan).append("}");
+                else if (cls == GameAnalyzer.Classification.MISSED_WIN) pgn.append("? {Missed win, best: ").append(bestSan).append("}");
+                else if (cls == GameAnalyzer.Classification.BLUNDER) pgn.append("?? {Best: ").append(bestSan).append("}");
+                pgn.append(' ');
+
+                prevCp = evalAfter;
+
+                final int pct = ((i + 1) * 100) / total;
+                final int fEval = evalAfter;
+                final int fDepth = evalD;
+                final String fUci = uci;
+                final String fBest = bestUci;
+                final GameAnalyzer.MoveReport fMr = mr;
+                uiHandler.post(() -> {
+                    if (reviewCancelRequested || isFinishing() || isDestroyed()) return;
+                    int[] fr = ChessGame.parseSq(fUci.substring(0, 2));
+                    int[] to = ChessGame.parseSq(fUci.substring(2, 4));
+                    char mp = fr != null ? game.getPiece(fr[0], fr[1]) : '.';
+                    if (game.makeUciMove(fUci)) {
+                        playedUci.add(fUci);
+                        if (fr != null && to != null && boardView != null) {
+                            boardView.animateMove(fr[0], fr[1], to[0], to[1], mp);
+                            boardView.setMoveBadge(to[0], to[1], badgeSymbol(fMr.classification),
+                                    Color.parseColor(fMr.classification.colorHex));
+                        }
+                        if (fBest != null && !fBest.equalsIgnoreCase(fUci)) {
+                            boardView.setBestMoveUci(fBest);
+                        }
+                    }
+                    evalBarView.setEval(fEval, null, fDepth);
+                    reviewProgressPct = pct;
+                    renderMoveStrip();
+                    updatePlayerLabels();
+                    renderGameReviewBar();
+                });
+            }
+
+            if (reviewCancelRequested) return;
+            rep.whiteAccuracy = wCount > 0 ? wAccSum / wCount : 100.0;
+            rep.blackAccuracy = bCount > 0 ? bAccSum / bCount : 100.0;
+            rep.whiteAcpl = wCount > 0 ? (double) wLossSum / wCount : 0.0;
+            rep.blackAcpl = bCount > 0 ? (double) bLossSum / bCount : 0.0;
+            rep.openingAcc = openN > 0 ? openSum / openN : 100.0;
+            rep.middlegameAcc = midN > 0 ? midSum / midN : 100.0;
+            rep.endgameAcc = endN > 0 ? endSum / endN : 100.0;
+            pgn.append(sim.getGameResult());
+            rep.annotatedPgn = pgn.toString().trim();
+
+            uiHandler.post(() -> {
+                if (reviewCancelRequested || isFinishing() || isDestroyed()) return;
+                lastReport = rep;
+                reviewUiState = REVIEW_DONE;
+                if (reviewBanner != null) reviewBanner.setVisibility(View.GONE);
+                evalGraphView.setEvals(rep.evalGraphCp);
+                refreshAllUi();
+                if (!reviewInBackground) {
+                    showFullGameReportSheet(rep);
+                } else {
+                    Toast.makeText(this, "Game analysis complete! Tap Full Report.", Toast.LENGTH_LONG).show();
+                }
+            });
+        });
+    }
+
+    private static String badgeSymbol(GameAnalyzer.Classification cls) {
+        switch (cls) {
+            case BEST: return "★";
+            case FORCED: return "✓";
+            case EXCELLENT: return "!";
+            case GOOD: return "✓";
+            case INACCURACY: return "?!";
+            case MISTAKE: return "?";
+            case MISSED_WIN: return "🏆";
+            case BLUNDER: return "??";
+            default: return "★";
+        }
+    }
+
+    private void updateMoveBadgeAndWhyBlunder() {
+        if (this.whyBlunderBtn == null || this.boardView == null) return;
+        if (this.lastReport == null || this.playedUci.isEmpty() || this.playedUci.size() > this.lastReport.moves.size()) {
+            this.whyBlunderBtn.setVisibility(View.GONE);
+            if (this.reviewUiState != REVIEW_RUNNING) this.boardView.clearMoveBadge();
+            return;
+        }
+        GameAnalyzer.MoveReport mr = this.lastReport.moves.get(this.playedUci.size() - 1);
+        int[] to = ChessGame.parseSq(mr.playedUci.substring(2, 4));
+        if (to != null) {
+            this.boardView.setMoveBadge(to[0], to[1], badgeSymbol(mr.classification),
+                    Color.parseColor(mr.classification.colorHex));
+        }
+        if (mr.classification == GameAnalyzer.Classification.BLUNDER
+                || mr.classification == GameAnalyzer.Classification.MISTAKE
+                || mr.classification == GameAnalyzer.Classification.INACCURACY
+                || mr.classification == GameAnalyzer.Classification.MISSED_WIN) {
+            this.whyBlunderBtn.setText("ⓘ Why " + mr.classification.label + "?");
+            this.whyBlunderBtn.setVisibility(View.VISIBLE);
+            this.whyBlunderBtn.setOnClickListener(v -> new AlertDialog.Builder(this)
+                    .setTitle(mr.playedSan + " (" + mr.classification.label + ")")
+                    .setMessage(mr.explanation)
+                    .setPositiveButton("Show Best Move", (d, w) -> {
+                        if (mr.fenBefore != null && game.loadFen(mr.fenBefore)) {
+                            boardView.setBestMoveUci(mr.bestUci);
+                            refreshAllUi();
+                        }
+                    })
+                    .setNegativeButton("Close", null)
+                    .show());
+        } else {
+            this.whyBlunderBtn.setVisibility(View.GONE);
+        }
+    }
+
+    private void showFullGameReportSheet(GameAnalyzer.GameReport rep) {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(18), dp(16), dp(18), dp(14));
+        GradientDrawable rootBg = new GradientDrawable();
+        rootBg.setColor(M3Expressive.surfaceContainer());
+        rootBg.setCornerRadius(dp(28));
+        rootBg.setStroke(dp(1), M3Expressive.outlineVariant());
+        root.setBackground(rootBg);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(0, 0, 0, dp(10));
+        TextView title = new TextView(this);
+        title.setText("Game Analysis Report");
+        title.setTextColor(M3Expressive.onSurface());
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        title.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView close = new TextView(this);
+        close.setText("✕");
+        close.setTextColor(M3Expressive.onSurfaceVariant());
+        close.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        header.addView(close);
+        root.addView(header);
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(col);
+        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(420)));
+
+        // Key Moment card
+        GameAnalyzer.MoveReport worst = null;
+        for (GameAnalyzer.MoveReport m : rep.moves) {
+            if (worst == null || m.cpLoss > worst.cpLoss) worst = m;
+        }
+        if (worst != null && worst.cpLoss >= 100) {
+            LinearLayout kmCard = new LinearLayout(this);
+            kmCard.setOrientation(LinearLayout.VERTICAL);
+            kmCard.setPadding(dp(12), dp(10), dp(12), dp(10));
+            kmCard.setBackground(M3Expressive.roundedSurfaceWithStroke(
+                    this, M3Expressive.surfaceLow(), M3Expressive.outlineVariant(), 1f, 18f));
+            TextView kmTitle = new TextView(this);
+            kmTitle.setText("Key Turning Point: " + (worst.whiteMove ? ((worst.ply + 1) / 2 + ". ") : ((worst.ply + 1) / 2 + "... "))
+                    + worst.playedSan + " [" + worst.classification.label + "]");
+            kmTitle.setTextColor(Color.parseColor("#EF5350"));
+            kmTitle.setTypeface(Typeface.DEFAULT_BOLD);
+            kmTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            kmCard.addView(kmTitle);
+            TextView kmBody = new TextView(this);
+            kmBody.setText(worst.explanation);
+            kmBody.setTextColor(M3Expressive.onSurface());
+            kmBody.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            kmCard.addView(kmBody);
+            LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            klp.bottomMargin = dp(10);
+            col.addView(kmCard, klp);
+        }
+
+        // Eval Graph
+        EvalGraphView graph = new EvalGraphView(this);
+        graph.setEvals(rep.evalGraphCp);
+        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(100));
+        glp.bottomMargin = dp(10);
+        col.addView(graph, glp);
+
+        // Accuracy + Phase summary card
+        LinearLayout accCard = new LinearLayout(this);
+        accCard.setOrientation(LinearLayout.VERTICAL);
+        accCard.setPadding(dp(12), dp(10), dp(12), dp(10));
+        accCard.setBackground(M3Expressive.roundedSurfaceWithStroke(
+                this, M3Expressive.surfaceLow(), M3Expressive.outlineVariant(), 1f, 18f));
+        TextView accTv = new TextView(this);
+        accTv.setText(rep.summaryText());
+        accTv.setTextColor(M3Expressive.onSurface());
+        accTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        accCard.addView(accTv);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        alp.bottomMargin = dp(10);
+        col.addView(accCard, alp);
+
+        // Action pills
+        LinearLayout actRow = new LinearLayout(this);
+        actRow.setOrientation(LinearLayout.HORIZONTAL);
+        actRow.setPadding(0, dp(8), 0, 0);
+        TextView whyBtn = makeSmallPill("Why Blunder?", Color.parseColor("#C62828"), Color.WHITE, null);
+        TextView shareBtn = makeSmallPill("Share PGN", Color.parseColor("#4C8DF6"), Color.WHITE, null);
+        actRow.addView(whyBtn);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.leftMargin = dp(8);
+        actRow.addView(shareBtn, slp);
+        if (!rep.getMistakeRetryPositions().isEmpty()) {
+            TextView retryBtn = makeSmallPill("Retry Mistakes", M3Expressive.surfaceHigh(), M3Expressive.primary(), null);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.leftMargin = dp(8);
+            actRow.addView(retryBtn, rlp);
+            retryBtn.setOnClickListener(v -> startMistakeRetry(rep));
+        }
+        root.addView(actRow);
+
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(root).create();
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        }
+        close.setOnClickListener(v -> dlg.dismiss());
+        whyBtn.setOnClickListener(v -> { dlg.dismiss(); showBlunderExplanationsDialog(rep); });
+        shareBtn.setOnClickListener(v -> sharePgn(rep.annotatedPgn));
+        dlg.show();
     }
 
     // ==================== LICHESS, CHESS.COM & PGN IMPORT ====================

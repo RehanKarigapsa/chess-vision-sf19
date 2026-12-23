@@ -82,6 +82,9 @@ public class ChessBoardView extends View {
     private ValueAnimator moveAnimator;
 
     private int selRow = -1, selCol = -1;
+    private int badgeRow = -1, badgeCol = -1;
+    private String badgeText = null;
+    private int badgeColor = Color.TRANSPARENT;
     private List<ChessGame.Move> selMoves = null;
     private final List<String> candidateUcis = new ArrayList<>();
     private final List<UserArrow> userArrows = new ArrayList<>();
@@ -225,6 +228,21 @@ public class ChessBoardView extends View {
         this.userArrows.clear();
         this.userSquares.clear();
         this.annoHistory.clear();
+        invalidate();
+    }
+
+    public void setMoveBadge(int row, int col, String symbol, int bgColor) {
+        this.badgeRow = row;
+        this.badgeCol = col;
+        this.badgeText = symbol;
+        this.badgeColor = bgColor;
+        invalidate();
+    }
+
+    public void clearMoveBadge() {
+        this.badgeRow = -1;
+        this.badgeCol = -1;
+        this.badgeText = null;
         invalidate();
     }
 
@@ -437,6 +455,22 @@ public class ChessBoardView extends View {
         // 5. User annotation arrows
         for (UserArrow ua : userArrows) {
             drawArrow(canvas, ua.fr, ua.fc, ua.tr, ua.tc, sq, ua.color, 0.92f);
+        }
+
+        // 5b. Move classification badge (e.g. ★, ??, ?, ?!, 📖)
+        if (!editorMode && badgeRow >= 0 && badgeCol >= 0 && badgeText != null && !badgeText.isEmpty()) {
+            int bvr = flipped ? 7 - badgeRow : badgeRow;
+            int bvc = flipped ? 7 - badgeCol : badgeCol;
+            float rBadge = sq * 0.20f;
+            float bx = (bvc + 1) * sq - rBadge * 0.95f;
+            float by = bvr * sq + rBadge * 0.95f;
+            dotPaint.setColor(badgeColor);
+            canvas.drawCircle(bx, by, rBadge, dotPaint);
+            coordPaint.setColor(Color.WHITE);
+            coordPaint.setTextAlign(Paint.Align.CENTER);
+            coordPaint.setTextSize(sq * 0.21f);
+            Paint.FontMetrics fm = coordPaint.getFontMetrics();
+            canvas.drawText(badgeText, bx, by - (fm.ascent + fm.descent) / 2f, coordPaint);
         }
 
         // 6. Dragged piece floating under finger
