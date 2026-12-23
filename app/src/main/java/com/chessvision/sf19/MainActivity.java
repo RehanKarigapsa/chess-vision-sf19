@@ -68,6 +68,7 @@ public class MainActivity extends Activity {
     private static final int REQ_CUSTOM_ENGINE = 1004;
     private static final int REQ_BACKUP_RESTORE = 1005;
     private static final int REQ_IMPORT_PGN_ARCHIVE = 1006;
+    private static final int REQ_IMPORT_MUSIC = 1007;
     private static final int REQ_PERM_CAMERA = 2001;
 
     private static final String PREFS = "chess_vision_prefs";
@@ -85,6 +86,8 @@ public class MainActivity extends Activity {
     private static final String KEY_THREATS = "show_threats";
     private static final String KEY_SOUND = "sound_enabled";
     private static final String KEY_HAPTIC = "haptic_enabled";
+    private static final String KEY_BGM_ENABLED = "bgm_enabled";
+    private static final String KEY_BGM_VOL = "bgm_vol";
     private static final String KEY_ANIM_SPEED = "anim_speed_ms";
     private static final String KEY_ASSIST_HINTS = "assist_hints";
     private static final String KEY_ASSIST_FEEDBACK = "assist_feedback";
@@ -105,6 +108,7 @@ public class MainActivity extends Activity {
     private StockfishEngine engine;
     private EngineManager engineManager;
     private SoundFeedbackManager soundManager;
+    private BackgroundMusicManager bgmManager;
     private ChessDataRepository dataRepo;
     private SharedPreferences prefs;
 
@@ -131,6 +135,8 @@ public class MainActivity extends Activity {
     private boolean showThreats = false;
     private boolean soundEnabled = true;
     private boolean hapticEnabled = true;
+    private boolean bgmEnabled = true;
+    private int bgmVolPct = 50;
     private int animSpeedMs = 140;
     private boolean assistHints = true;
     private boolean assistFeedback = true;
@@ -144,7 +150,7 @@ public class MainActivity extends Activity {
     private boolean retryActive = false;
     private char editorSelectedPiece = 'P';
     private String engineStatusText = "Starting Stockfish 19…";
-    private String versionName = "2.3.0";
+    private String versionName = "2.3.1";
 
     // UI Views
     private FrameLayout rootFrame;
@@ -284,6 +290,8 @@ public class MainActivity extends Activity {
         this.showThreats = prefs.getBoolean(KEY_THREATS, false);
         this.soundEnabled = prefs.getBoolean(KEY_SOUND, true);
         this.hapticEnabled = prefs.getBoolean(KEY_HAPTIC, true);
+        this.bgmEnabled = prefs.getBoolean(KEY_BGM_ENABLED, true);
+        this.bgmVolPct = prefs.getInt(KEY_BGM_VOL, 50);
         this.animSpeedMs = prefs.getInt(KEY_ANIM_SPEED, 140);
         this.assistHints = prefs.getBoolean(KEY_ASSIST_HINTS, true);
         this.assistFeedback = prefs.getBoolean(KEY_ASSIST_FEEDBACK, true);
@@ -291,6 +299,8 @@ public class MainActivity extends Activity {
         this.soundManager = new SoundFeedbackManager(this);
         this.soundManager.setSoundEnabled(this.soundEnabled);
         this.soundManager.setHapticEnabled(this.hapticEnabled);
+        this.bgmManager = new BackgroundMusicManager(this);
+        this.bgmManager.resume();
         this.engineManager = new EngineManager(this);
         this.dataRepo = new ChessDataRepository(this);
         this.bgExecutor.execute(() -> this.dataRepo.ensureInitialized());
@@ -1824,6 +1834,20 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 Toast.makeText(this, "PGN import failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
             }
+        } else if (requestCode == REQ_IMPORT_MUSIC && data != null && data.getData() != null) {
+            Uri uri = data.getData();
+            String displayName = getFileDisplayName(uri);
+            bgExecutor.execute(() -> {
+                try (InputStream is = getContentResolver().openInputStream(uri)) {
+                    BackgroundMusicManager.MusicTrack added = bgmManager.importTrack(displayName, is);
+                    uiHandler.post(() -> {
+                        Toast.makeText(this, "Imported & playing: " + added.name, Toast.LENGTH_SHORT).show();
+                        showMusicLibraryDialog();
+                    });
+                } catch (Exception e) {
+                    uiHandler.post(() -> Toast.makeText(this, "Music import failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                }
+            });
         }
     }
 
@@ -2106,6 +2130,7 @@ public class MainActivity extends Activity {
                 "Threads: " + threads,
                 "Hash Memory: " + hashMb + " MB",
                 "Active UCI Engine / Import Binary…",
+                "Music…",
                 "Sound Effects: " + (soundEnabled ? "ON" : "OFF"),
                 "Haptic Feedback: " + (hapticEnabled ? "ON" : "OFF"),
                 "Play Assistance (Hints): " + (assistHints ? "ON" : "OFF"),
@@ -2173,36 +2198,39 @@ public class MainActivity extends Activity {
                             showEngineSelectorDialog();
                             return;
                         case 11:
+                            showMusicLibraryDialog();
+                            return;
+                        case 12:
                             soundEnabled = !soundEnabled;
                             prefs.edit().putBoolean(KEY_SOUND, soundEnabled).apply();
                             if (soundManager != null) soundManager.setSoundEnabled(soundEnabled);
                             break;
-                        case 12:
+                        case 13:
                             hapticEnabled = !hapticEnabled;
                             prefs.edit().putBoolean(KEY_HAPTIC, hapticEnabled).apply();
                             if (soundManager != null) soundManager.setHapticEnabled(hapticEnabled);
                             break;
-                        case 13:
+                        case 14:
                             assistHints = !assistHints;
                             prefs.edit().putBoolean(KEY_ASSIST_HINTS, assistHints).apply();
                             break;
-                        case 14:
+                        case 15:
                             showCoords = !showCoords;
                             prefs.edit().putBoolean(KEY_COORDS, showCoords).apply();
                             boardView.setShowCoords(showCoords);
                             break;
-                        case 15:
+                        case 16:
                             showArrow = !showArrow;
                             prefs.edit().putBoolean(KEY_ARROW, showArrow).apply();
                             boardView.setShowArrow(showArrow && showEngineLines);
                             updateCandidateArrows();
                             break;
-                        case 16:
+                        case 17:
                             showThreats = !showThreats;
                             prefs.edit().putBoolean(KEY_THREATS, showThreats).apply();
                             boardView.setShowThreats(showThreats);
                             break;
-                        case 17:
+                        case 18:
                             showBackupRestoreDialog();
                             return;
                     }
@@ -2713,9 +2741,168 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void showMusicLibraryDialog() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(18), dp(14), dp(18), dp(10));
+        root.setBackgroundColor(M3Expressive.surfaceContainer());
+
+        // Top bar: "Music" on left, "Import" button at top right
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(0, 0, 0, dp(10));
+
+        TextView titleTv = new TextView(this);
+        titleTv.setText("Music");
+        titleTv.setTextColor(M3Expressive.onSurface());
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        titleTv.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        header.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView importBtn = makeSmallPill("+ Import", M3Expressive.primary(), M3Expressive.onPrimary(), null);
+        header.addView(importBtn);
+        root.addView(header);
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout listCol = new LinearLayout(this);
+        listCol.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(listCol);
+        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(260)));
+
+        // Volume row
+        TextView volBtn = makeSmallPill("Volume: " + Math.round(bgmManager.getVolume() * 100) + "%",
+                M3Expressive.surfaceHigh(), M3Expressive.onSurface(), null);
+        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        vlp.topMargin = dp(10);
+        root.addView(volBtn, vlp);
+
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setView(root)
+                .setNegativeButton("Done", null)
+                .create();
+
+        importBtn.setOnClickListener(v -> {
+            dlg.dismiss();
+            Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+            pick.setType("audio/*");
+            startActivityForResult(Intent.createChooser(pick, "Import Music File"), REQ_IMPORT_MUSIC);
+        });
+
+        Runnable[] renderRef = new Runnable[1];
+        renderRef[0] = () -> {
+            listCol.removeAllViews();
+            String activeId = bgmManager.getActiveTrackId();
+
+            List<BackgroundMusicManager.MusicTrack> tracks = bgmManager.getTracks();
+            for (BackgroundMusicManager.MusicTrack t : tracks) {
+                boolean selected = t.id.equals(activeId);
+                listCol.addView(buildMusicRow(t.name,
+                        t.isDefault ? "Default · Plays on launch" : "Imported track",
+                        selected, v -> {
+                            bgmManager.selectTrack(t.id);
+                            renderRef[0].run();
+                        }));
+            }
+            boolean muted = BackgroundMusicManager.TRACK_NONE.equals(activeId);
+            listCol.addView(buildMusicRow("Off (Mute Music)", "Silence background music", muted, v -> {
+                bgmManager.selectTrack(BackgroundMusicManager.TRACK_NONE);
+                renderRef[0].run();
+            }));
+        };
+        volBtn.setOnClickListener(v -> {
+            int cur = Math.round(bgmManager.getVolume() * 100);
+            int next = nextInArray(new int[]{25, 50, 75, 100}, cur);
+            bgmManager.setVolume(next / 100f);
+            volBtn.setText("Volume: " + next + "%");
+        });
+        renderRef[0].run();
+        dlg.show();
+    }
+
+    private LinearLayout buildMusicRow(String title, String subtitle, boolean selected, View.OnClickListener onClick) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(12), dp(10), dp(12), dp(10));
+        row.setBackground(M3Expressive.rippleSurface(this,
+                selected ? M3Expressive.surfaceHigh() : M3Expressive.surfaceLow(),
+                Color.argb(40, 255, 255, 255), 14f));
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.bottomMargin = dp(8);
+        row.setLayoutParams(rlp);
+        row.setOnClickListener(onClick);
+
+        LinearLayout textCol = new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        TextView tvTitle = new TextView(this);
+        tvTitle.setText(title);
+        tvTitle.setTextColor(M3Expressive.onSurface());
+        tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        tvTitle.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        textCol.addView(tvTitle);
+
+        TextView tvSub = new TextView(this);
+        tvSub.setText(subtitle);
+        tvSub.setTextColor(M3Expressive.onSurfaceVariant());
+        tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        textCol.addView(tvSub);
+        row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        // Right-side circle that lights up with a tick when selected
+        TextView circle = new TextView(this);
+        circle.setGravity(Gravity.CENTER);
+        circle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        circle.setTypeface(Typeface.DEFAULT_BOLD);
+        GradientDrawable gd = new GradientDrawable();
+        gd.setShape(GradientDrawable.OVAL);
+        if (selected) {
+            gd.setColor(Color.parseColor("#6DD58C"));
+            gd.setStroke(dp(2), Color.parseColor("#A5F3BE"));
+            circle.setText("✓");
+            circle.setTextColor(Color.parseColor("#0B2616"));
+        } else {
+            gd.setColor(Color.TRANSPARENT);
+            gd.setStroke(dp(2), M3Expressive.outlineVariant());
+            circle.setText("");
+        }
+        circle.setBackground(gd);
+        row.addView(circle, new LinearLayout.LayoutParams(dp(26), dp(26)));
+        return row;
+    }
+
+    private String getFileDisplayName(Uri uri) {
+        if (uri == null) return "Imported Music";
+        try (android.database.Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    String n = c.getString(idx);
+                    if (n != null && !n.trim().isEmpty()) return n;
+                }
+            }
+        } catch (Exception ignored) {}
+        String last = uri.getLastPathSegment();
+        return (last != null && !last.isEmpty()) ? last : "Imported Music";
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (this.bgmManager != null) this.bgmManager.resume();
+    }
+
+    @Override
+    protected void onPause() {
+        if (this.bgmManager != null) this.bgmManager.pause();
+        super.onPause();
+    }
+
     @Override
     protected void onDestroy() {
         try { unregisterReceiver(fenReceiver); } catch (Exception ignored) {}
+        if (this.bgmManager != null) this.bgmManager.release();
         if (this.soundManager != null) this.soundManager.shutdown();
         if (this.dataRepo != null) this.dataRepo.close();
         if (this.engine != null) this.engine.destroy();

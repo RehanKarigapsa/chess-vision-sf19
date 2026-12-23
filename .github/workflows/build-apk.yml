@@ -73,6 +73,30 @@ jobs:
           (cd app/src/main/assets/chessdata && python3 download_public_data.py) || echo "Warning: using starter openings_with_fens.txt"
           ls -lh app/src/main/assets/chessdata/
 
+      - name: Download Default Lossless Background Music (Google Drive)
+        run: |
+          set -e
+          pip install -q gdown
+          mkdir -p app/src/main/res/raw
+          gdown "https://drive.google.com/uc?id=1LN_A32P5IGvEoO1wOMxA8kxSWchEVC4o" -O /tmp/bgm_raw
+          FILE_INFO=$(file -b /tmp/bgm_raw)
+          echo "Downloaded BGM format: $FILE_INFO"
+          ls -lh /tmp/bgm_raw
+          if [ $(wc -c < /tmp/bgm_raw) -lt 1000000 ]; then
+            echo "ERROR: Downloaded background music file is unexpectedly small (< 1 MB)!"
+            exit 1
+          fi
+          EXT="flac"
+          case "$FILE_INFO" in
+            *FLAC*) EXT="flac" ;;
+            *WAVE*|*RIFF*) EXT="wav" ;;
+            *MPEG*|*ID3*) EXT="mp3" ;;
+            *Ogg*) EXT="ogg" ;;
+            *ISO\ Media*|*M4A*) EXT="m4a" ;;
+          esac
+          cp /tmp/bgm_raw "app/src/main/res/raw/bgm_theme.$EXT"
+          ls -lh "app/src/main/res/raw/bgm_theme.$EXT"
+
       - name: Build, package libstockfish.so, align, and sign APK with persistent key
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -100,6 +124,7 @@ jobs:
             --manifest app/src/main/AndroidManifest.xml \
             --java "$OUT/gen" \
             -A app/src/main/assets \
+            -0 .flac -0 .wav -0 .mp3 -0 .ogg -0 .m4a \
             -o "$OUT/unaligned.apk" \
             "$OUT"/res_compiled/*.flat
 
