@@ -46,6 +46,7 @@ public class ChessGame {
         char[][] board = new char[8][8];
         boolean whiteTurn;
         boolean wk, wq, bk, bq;
+        int wRookKCol, wRookQCol, bRookKCol, bRookQCol;
         int epRow, epCol;
         int halfMove, fullMove;
         String lastSan;
@@ -56,11 +57,19 @@ public class ChessGame {
     private char[][] board = new char[8][8];
     private boolean whiteTurn = true;
     private boolean wk = true, wq = true, bk = true, bq = true;
+    private int wRookKCol = 7, wRookQCol = 0, bRookKCol = 7, bRookQCol = 0;
+    private boolean chess960 = false;
     private int epRow = -1, epCol = -1;
     private int halfMove = 0, fullMove = 1;
     private final Stack<StateSnapshot> history = new Stack<>();
     private final List<String> sanHistory = new ArrayList<>();
+    private final List<String> uciHistory = new ArrayList<>();
     private final List<String> readableHistory = new ArrayList<>();
+    private final List<String> positionKeys = new ArrayList<>();
+    private final List<String> moveComments = new ArrayList<>();
+    private String headerEvent = "Chess Vision SF19";
+    private String headerWhite = "White";
+    private String headerBlack = "Black";
     private Move lastMove = null;
 
     public ChessGame() {
@@ -80,7 +89,52 @@ public class ChessGame {
     }
 
     public void reset() {
+        this.chess960 = false;
         loadFen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+    }
+
+    public boolean isChess960() {
+        return chess960;
+    }
+
+    public void startChess960(int id) {
+        int n = ((id % 960) + 960) % 960;
+        char[] back = new char[8];
+        int b1 = (n % 4) * 2 + 1; n /= 4;
+        back[b1] = 'B';
+        int b2 = (n % 4) * 2; n /= 4;
+        back[b2] = 'B';
+        int qIdx = n % 6; n /= 6;
+        int emptyCount = 0;
+        for (int i = 0; i < 8; i++) {
+            if (back[i] == 0) {
+                if (emptyCount == qIdx) { back[i] = 'Q'; break; }
+                emptyCount++;
+            }
+        }
+        int[][] knTable = {{0,1},{0,2},{0,3},{0,4},{1,2},{1,3},{1,4},{2,3},{2,4},{3,4}};
+        int[] kn = knTable[n % 10];
+        int[] rem = new int[5];
+        int ri = 0;
+        for (int i = 0; i < 8; i++) if (back[i] == 0) rem[ri++] = i;
+        back[rem[kn[0]]] = 'N';
+        back[rem[kn[1]]] = 'N';
+        int[] rkr = new int[3];
+        int ki = 0;
+        for (int i = 0; i < 8; i++) if (back[i] == 0) rkr[ki++] = i;
+        back[rkr[0]] = 'R';
+        back[rkr[1]] = 'K';
+        back[rkr[2]] = 'R';
+
+        String wRank = new String(back);
+        String bRank = wRank.toLowerCase(java.util.Locale.US);
+        String cast = "" + (char) ('A' + rkr[2]) + (char) ('A' + rkr[0])
+                + (char) ('a' + rkr[2]) + (char) ('a' + rkr[0]);
+        this.chess960 = (rkr[1] != 4 || rkr[0] != 0 || rkr[2] != 7);
+        loadFen(bRank + "/pppppppp/8/8/8/8/PPPPPPPP/" + wRank + " w " + cast + " - 0 1");
+        if (this.chess960) {
+            this.headerEvent = "Chess960 #" + (((id % 960) + 960) % 960);
+        }
     }
 
     public boolean loadFen(String fen) {
@@ -111,11 +165,33 @@ public class ChessGame {
 
         board = newBoard;
         whiteTurn = parts[1].equals("w");
+
+        int wKingCol = findKingCol(7, 'K');
+        int bKingCol = findKingCol(0, 'k');
+        wRookKCol = 7; wRookQCol = 0; bRookKCol = 7; bRookQCol = 0;
+        wk = false; wq = false; bk = false; bq = false;
+
         String castling = parts[2];
-        wk = castling.contains("K");
-        wq = castling.contains("Q");
-        bk = castling.contains("k");
-        bq = castling.contains("q");
+        if (!"-".equals(castling)) {
+            for (int i = 0; i < castling.length(); i++) {
+                char ch = castling.charAt(i);
+                if (ch == 'K') { wk = true; wRookKCol = findOuterRook(7, 'R', wKingCol, true); }
+                else if (ch == 'Q') { wq = true; wRookQCol = findOuterRook(7, 'R', wKingCol, false); }
+                else if (ch == 'k') { bk = true; bRookKCol = findOuterRook(0, 'r', bKingCol, true); }
+                else if (ch == 'q') { bq = true; bRookQCol = findOuterRook(0, 'r', bKingCol, false); }
+                else if (ch >= 'A' && ch <= 'H') {
+                    int col = ch - 'A';
+                    chess960 = true;
+                    if (col > wKingCol) { wk = true; wRookKCol = col; }
+                    else { wq = true; wRookQCol = col; }
+                } else if (ch >= 'a' && ch <= 'h') {
+                    int col = ch - 'a';
+                    chess960 = true;
+                    if (col > bKingCol) { bk = true; bRookKCol = col; }
+                    else { bq = true; bRookQCol = col; }
+                }
+            }
+        }
 
         if (!parts[3].equals("-") && parts[3].length() == 2) {
             int[] ep = parseSq(parts[3]);
@@ -135,9 +211,32 @@ public class ChessGame {
         fullMove = parts.length > 5 ? safeParseInt(parts[5], 1) : 1;
         history.clear();
         sanHistory.clear();
+        uciHistory.clear();
         readableHistory.clear();
+        positionKeys.clear();
+        moveComments.clear();
+        positionKeys.add(positionKey());
         lastMove = null;
         return true;
+    }
+
+    private int findKingCol(int row, char kingChar) {
+        for (int c = 0; c < 8; c++) if (board[row][c] == kingChar) return c;
+        return 4;
+    }
+
+    private int findOuterRook(int row, char rookChar, int kingCol, boolean kingside) {
+        if (kingside) {
+            for (int c = 7; c > kingCol; c--) if (board[row][c] == rookChar) return c;
+            return 7;
+        } else {
+            for (int c = 0; c < kingCol; c++) if (board[row][c] == rookChar) return c;
+            return 0;
+        }
+    }
+
+    private String positionKey() {
+        return buildPlacement(board) + "|" + (whiteTurn ? "w" : "b") + "|" + wk + wq + bk + bq + "|" + epRow + "," + epCol;
     }
 
     private static int safeParseInt(String s, int def) {
@@ -196,6 +295,10 @@ public class ChessGame {
         return new ArrayList<>(sanHistory);
     }
 
+    public List<String> getUciHistory() {
+        return new ArrayList<>(uciHistory);
+    }
+
     public List<String> getReadableHistory() {
         return new ArrayList<>(readableHistory);
     }
@@ -243,6 +346,7 @@ public class ChessGame {
         epRow = -1; epCol = -1;
         history.clear();
         sanHistory.clear();
+        uciHistory.clear();
         readableHistory.clear();
         lastMove = null;
     }
@@ -315,7 +419,10 @@ public class ChessGame {
             readableBase += mate ? ", checkmate" : ", check";
         }
         sanHistory.add(san);
+        uciHistory.add(m.toUci());
         readableHistory.add(readableBase);
+        moveComments.add("");
+        positionKeys.add(positionKey());
         return true;
     }
 
@@ -325,8 +432,60 @@ public class ChessGame {
         restoreSnapshot(snap);
         lastMove = snap.lastMove;
         if (!sanHistory.isEmpty()) sanHistory.remove(sanHistory.size() - 1);
+        if (!uciHistory.isEmpty()) uciHistory.remove(uciHistory.size() - 1);
         if (!readableHistory.isEmpty()) readableHistory.remove(readableHistory.size() - 1);
+        if (!moveComments.isEmpty()) moveComments.remove(moveComments.size() - 1);
+        if (positionKeys.size() > 1) positionKeys.remove(positionKeys.size() - 1);
         return true;
+    }
+
+    public boolean isThreefoldRepetition() {
+        if (positionKeys.isEmpty()) return false;
+        String cur = positionKeys.get(positionKeys.size() - 1);
+        int count = 0;
+        for (String k : positionKeys) {
+            if (cur.equals(k)) count++;
+        }
+        return count >= 3;
+    }
+
+    public void setCastlingRights(boolean wk, boolean wq, boolean bk, boolean bq) {
+        this.wk = wk; this.wq = wq; this.bk = bk; this.bq = bq;
+    }
+
+    public boolean isWhiteKingsideCastle() { return wk; }
+    public boolean isWhiteQueensideCastle() { return wq; }
+    public boolean isBlackKingsideCastle() { return bk; }
+    public boolean isBlackQueensideCastle() { return bq; }
+
+    public void setEnPassantSquare(int row, int col) {
+        this.epRow = row;
+        this.epCol = col;
+    }
+
+    public void setMoveCounters(int half, int full) {
+        this.halfMove = Math.max(0, half);
+        this.fullMove = Math.max(1, full);
+    }
+
+    public void setHeaders(String event, String white, String black) {
+        if (event != null && !event.trim().isEmpty()) this.headerEvent = event.trim();
+        if (white != null && !white.trim().isEmpty()) this.headerWhite = white.trim();
+        if (black != null && !black.trim().isEmpty()) this.headerBlack = black.trim();
+    }
+
+    public String getHeaderEvent() { return headerEvent; }
+    public String getHeaderWhite() { return headerWhite; }
+    public String getHeaderBlack() { return headerBlack; }
+
+    public void setMoveComment(int plyIdx, String comment) {
+        if (plyIdx >= 0 && plyIdx < moveComments.size()) {
+            moveComments.set(plyIdx, comment == null ? "" : comment.trim());
+        }
+    }
+
+    public String getMoveComment(int plyIdx) {
+        return (plyIdx >= 0 && plyIdx < moveComments.size()) ? moveComments.get(plyIdx) : "";
     }
 
     private String formatReadableMoveBase(Move m) {
@@ -398,10 +557,9 @@ public class ChessGame {
         StateSnapshot s = new StateSnapshot();
         for (int r = 0; r < 8; r++) System.arraycopy(board[r], 0, s.board[r], 0, 8);
         s.whiteTurn = whiteTurn;
-        s.wk = wk;
-        s.wq = wq;
-        s.bk = bk;
-        s.bq = bq;
+        s.wk = wk; s.wq = wq; s.bk = bk; s.bq = bq;
+        s.wRookKCol = wRookKCol; s.wRookQCol = wRookQCol;
+        s.bRookKCol = bRookKCol; s.bRookQCol = bRookQCol;
         s.epRow = epRow;
         s.epCol = epCol;
         s.halfMove = halfMove;
@@ -412,10 +570,9 @@ public class ChessGame {
     private void restoreSnapshot(StateSnapshot s) {
         for (int r = 0; r < 8; r++) System.arraycopy(s.board[r], 0, board[r], 0, 8);
         whiteTurn = s.whiteTurn;
-        wk = s.wk;
-        wq = s.wq;
-        bk = s.bk;
-        bq = s.bq;
+        wk = s.wk; wq = s.wq; bk = s.bk; bq = s.bq;
+        wRookKCol = s.wRookKCol; wRookQCol = s.wRookQCol;
+        bRookKCol = s.bRookKCol; bRookQCol = s.bRookQCol;
         epRow = s.epRow;
         epCol = s.epCol;
         halfMove = s.halfMove;
@@ -426,35 +583,37 @@ public class ChessGame {
         char piece = board[m.fromRow][m.fromCol];
         char captured = board[m.toRow][m.toCol];
 
-        board[m.fromRow][m.fromCol] = '.';
-        if (m.promotion != '\0') {
-            board[m.toRow][m.toCol] = whiteTurn ? Character.toUpperCase(m.promotion) : Character.toLowerCase(m.promotion);
+        if (m.isCastleKing || m.isCastleQueen) {
+            int r = whiteTurn ? 7 : 0;
+            int rookCol = m.isCastleKing ? (whiteTurn ? wRookKCol : bRookKCol) : (whiteTurn ? wRookQCol : bRookQCol);
+            char kingCh = whiteTurn ? 'K' : 'k';
+            char rookCh = whiteTurn ? 'R' : 'r';
+            int kingDest = m.isCastleKing ? 6 : 2;
+            int rookDest = m.isCastleKing ? 5 : 3;
+            board[r][m.fromCol] = '.';
+            board[r][rookCol] = '.';
+            board[r][kingDest] = kingCh;
+            board[r][rookDest] = rookCh;
         } else {
-            board[m.toRow][m.toCol] = piece;
-        }
-
-        if (m.isEnPassant) {
-            int capRow = whiteTurn ? m.toRow + 1 : m.toRow - 1;
-            board[capRow][m.toCol] = '.';
-        }
-
-        if (m.isCastleKing) {
-            int r = whiteTurn ? 7 : 0;
-            board[r][5] = board[r][7];
-            board[r][7] = '.';
-        } else if (m.isCastleQueen) {
-            int r = whiteTurn ? 7 : 0;
-            board[r][3] = board[r][0];
-            board[r][0] = '.';
+            board[m.fromRow][m.fromCol] = '.';
+            if (m.promotion != '\0') {
+                board[m.toRow][m.toCol] = whiteTurn ? Character.toUpperCase(m.promotion) : Character.toLowerCase(m.promotion);
+            } else {
+                board[m.toRow][m.toCol] = piece;
+            }
+            if (m.isEnPassant) {
+                int capRow = whiteTurn ? m.toRow + 1 : m.toRow - 1;
+                board[capRow][m.toCol] = '.';
+            }
         }
 
         // Update castling rights
         if (piece == 'K') { wk = false; wq = false; }
         if (piece == 'k') { bk = false; bq = false; }
-        if (m.fromRow == 7 && m.fromCol == 7 || m.toRow == 7 && m.toCol == 7) wk = false;
-        if (m.fromRow == 7 && m.fromCol == 0 || m.toRow == 7 && m.toCol == 0) wq = false;
-        if (m.fromRow == 0 && m.fromCol == 7 || m.toRow == 0 && m.toCol == 7) bk = false;
-        if (m.fromRow == 0 && m.fromCol == 0 || m.toRow == 0 && m.toCol == 0) bq = false;
+        if ((m.fromRow == 7 && m.fromCol == wRookKCol) || (m.toRow == 7 && m.toCol == wRookKCol)) wk = false;
+        if ((m.fromRow == 7 && m.fromCol == wRookQCol) || (m.toRow == 7 && m.toCol == wRookQCol)) wq = false;
+        if ((m.fromRow == 0 && m.fromCol == bRookKCol) || (m.toRow == 0 && m.toCol == bRookKCol)) bk = false;
+        if ((m.fromRow == 0 && m.fromCol == bRookQCol) || (m.toRow == 0 && m.toCol == bRookQCol)) bq = false;
 
         // En passant square
         if (Character.toLowerCase(piece) == 'p' && Math.abs(m.toRow - m.fromRow) == 2) {
@@ -670,20 +829,37 @@ public class ChessGame {
             }
         }
 
-        // Castling
+        // Castling (Standard & Chess960)
         int homeRow = white ? 7 : 0;
-        if (r == homeRow && c == 4 && !isSquareAttacked(homeRow, 4, !white)) {
+        if (r == homeRow && !isSquareAttacked(homeRow, c, !white)) {
             boolean canK = white ? wk : bk;
             boolean canQ = white ? wq : bq;
-            if (canK && board[homeRow][5] == '.' && board[homeRow][6] == '.'
-                    && !isSquareAttacked(homeRow, 5, !white) && !isSquareAttacked(homeRow, 6, !white)) {
-                moves.add(new Move(homeRow, 4, homeRow, 6, '\0', true, false, false));
+            int rookK = white ? wRookKCol : bRookKCol;
+            int rookQ = white ? wRookQCol : bRookQCol;
+            char rookCh = white ? 'R' : 'r';
+
+            if (canK && board[homeRow][rookK] == rookCh && canCastlePath(homeRow, c, 6, rookK, 5, white)) {
+                moves.add(new Move(homeRow, c, homeRow, 6, '\0', true, false, false));
             }
-            if (canQ && board[homeRow][3] == '.' && board[homeRow][2] == '.' && board[homeRow][1] == '.'
-                    && !isSquareAttacked(homeRow, 3, !white) && !isSquareAttacked(homeRow, 2, !white)) {
-                moves.add(new Move(homeRow, 4, homeRow, 2, '\0', false, true, false));
+            if (canQ && board[homeRow][rookQ] == rookCh && canCastlePath(homeRow, c, 2, rookQ, 3, white)) {
+                moves.add(new Move(homeRow, c, homeRow, 2, '\0', false, true, false));
             }
         }
+    }
+
+    private boolean canCastlePath(int row, int kingCol, int kingDest, int rookCol, int rookDest, boolean white) {
+        int minCol = Math.min(Math.min(kingCol, kingDest), Math.min(rookCol, rookDest));
+        int maxCol = Math.max(Math.max(kingCol, kingDest), Math.max(rookCol, rookDest));
+        for (int col = minCol; col <= maxCol; col++) {
+            if (col == kingCol || col == rookCol) continue;
+            if (board[row][col] != '.') return false;
+        }
+        int step = kingDest >= kingCol ? 1 : -1;
+        for (int col = kingCol; ; col += step) {
+            if (isSquareAttacked(row, col, !white)) return false;
+            if (col == kingDest) break;
+        }
+        return true;
     }
 
     /**
@@ -802,12 +978,12 @@ public class ChessGame {
     }
 
     public boolean isGameOver() {
-        return getLegalMoves().isEmpty() || isInsufficientMaterial() || halfMove >= 100;
+        return getLegalMoves().isEmpty() || isInsufficientMaterial() || halfMove >= 100 || isThreefoldRepetition();
     }
 
     public String getGameResult() {
         if (isCheckmate()) return whiteTurn ? "0-1" : "1-0";
-        if (isStalemate() || isInsufficientMaterial() || halfMove >= 100) return "1/2-1/2";
+        if (isStalemate() || isInsufficientMaterial() || halfMove >= 100 || isThreefoldRepetition()) return "1/2-1/2";
         return "*";
     }
 
@@ -815,6 +991,7 @@ public class ChessGame {
         if (isCheckmate()) return whiteTurn ? "Checkmate · Black wins (0-1)" : "Checkmate · White wins (1-0)";
         if (isStalemate()) return "Draw · Stalemate (1/2-1/2)";
         if (isInsufficientMaterial()) return "Draw · Insufficient material";
+        if (isThreefoldRepetition()) return "Draw · Threefold repetition";
         if (halfMove >= 100) return "Draw · 50-move rule";
         if (isKingInCheck(whiteTurn)) return (whiteTurn ? "White" : "Black") + " is in check";
         return (whiteTurn ? "White" : "Black") + " to move";
@@ -835,6 +1012,29 @@ public class ChessGame {
         return uci;
     }
 
+    public static List<String> splitPgnGames(String multiPgn) {
+        List<String> games = new ArrayList<>();
+        if (multiPgn == null || multiPgn.trim().isEmpty()) return games;
+        StringBuilder cur = new StringBuilder();
+        boolean seenMoves = false;
+        for (String line : multiPgn.split("\\r?\\n")) {
+            String t = line.trim();
+            if (t.startsWith("[Event ") && seenMoves && cur.length() > 0) {
+                games.add(cur.toString().trim());
+                cur.setLength(0);
+                seenMoves = false;
+            }
+            if (!t.isEmpty() && !t.startsWith("[")) {
+                seenMoves = true;
+            }
+            cur.append(line).append('\n');
+        }
+        if (cur.toString().trim().length() > 0) {
+            games.add(cur.toString().trim());
+        }
+        return games;
+    }
+
     public boolean loadPgn(String pgn) {
         if (pgn == null || pgn.trim().isEmpty()) return false;
         reset();
@@ -843,9 +1043,10 @@ public class ChessGame {
         for (String line : pgn.split("\\r?\\n")) {
             String t = line.trim();
             if (t.startsWith("[")) {
-                if (t.startsWith("[FEN \"") && t.endsWith("\"]")) {
-                    fenHeader = t.substring(6, t.length() - 2);
-                }
+                if (t.startsWith("[Event \"") && t.endsWith("\"]")) headerEvent = t.substring(8, t.length() - 2);
+                else if (t.startsWith("[White \"") && t.endsWith("\"]")) headerWhite = t.substring(8, t.length() - 2);
+                else if (t.startsWith("[Black \"") && t.endsWith("\"]")) headerBlack = t.substring(8, t.length() - 2);
+                else if (t.startsWith("[FEN \"") && t.endsWith("\"]")) fenHeader = t.substring(6, t.length() - 2);
                 continue;
             }
             body.append(' ').append(t);
@@ -853,7 +1054,6 @@ public class ChessGame {
         if (fenHeader != null) {
             loadFen(fenHeader);
         }
-        // Strip {comments}, ;line comments, and nested (variations)
         String raw = body.toString().replaceAll("\\{[^}]*\\}", " ");
         StringBuilder clean = new StringBuilder();
         int parenDepth = 0;
@@ -868,7 +1068,6 @@ public class ChessGame {
             if (tok.isEmpty()) continue;
             if (tok.matches("\\d+\\.+") || tok.startsWith("$")) continue;
             if ("1-0".equals(tok) || "0-1".equals(tok) || "1/2-1/2".equals(tok) || "*".equals(tok)) break;
-            // Strip trailing move number prefix like "1.e4"
             String san = tok.replaceFirst("^\\d+\\.+", "");
             if (san.isEmpty()) continue;
             if (makeSanMove(san)) {
@@ -930,10 +1129,14 @@ public class ChessGame {
     }
 
     public String toPgn(String event, String white, String black) {
+        String ev = (event != null && !event.isEmpty()) ? event : headerEvent;
+        String wh = (white != null && !white.isEmpty()) ? white : headerWhite;
+        String bl = (black != null && !black.isEmpty()) ? black : headerBlack;
         StringBuilder sb = new StringBuilder();
-        sb.append("[Event \"").append(event == null ? "Chess Vision Analysis" : event).append("\"]\n");
-        sb.append("[White \"").append(white == null ? "White" : white).append("\"]\n");
-        sb.append("[Black \"").append(black == null ? "Black" : black).append("\"]\n");
+        sb.append("[Event \"").append(ev).append("\"]\n");
+        sb.append("[White \"").append(wh).append("\"]\n");
+        sb.append("[Black \"").append(bl).append("\"]\n");
+        if (chess960) sb.append("[Variant \"Chess960\"]\n");
         String res = getGameResult();
         sb.append("[Result \"").append(res).append("\"]\n\n");
         for (int i = 0; i < sanHistory.size(); i++) {
@@ -941,6 +1144,10 @@ public class ChessGame {
                 sb.append((i / 2) + 1).append(". ");
             }
             sb.append(sanHistory.get(i)).append(' ');
+            String c = getMoveComment(i);
+            if (!c.isEmpty()) {
+                sb.append("{").append(c.replace("}", "")).append("} ");
+            }
         }
         sb.append(res);
         return sb.toString().trim();

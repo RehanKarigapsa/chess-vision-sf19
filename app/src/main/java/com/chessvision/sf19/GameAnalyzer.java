@@ -14,10 +14,12 @@ public final class GameAnalyzer {
 
     public enum Classification {
         BEST("Best", "#6DD58C"),
+        FORCED("Forced", "#80CBC4"),
         EXCELLENT("Excellent", "#90E0A8"),
         GOOD("Good", "#A8C7FA"),
         INACCURACY("Inaccuracy", "#FFD580"),
         MISTAKE("Mistake", "#FFB74D"),
+        MISSED_WIN("Missed Win", "#CE93D8"),
         BLUNDER("Blunder", "#F2B8B5");
 
         public final String label;
@@ -31,15 +33,18 @@ public final class GameAnalyzer {
     public static class MoveReport {
         public int ply;
         public boolean whiteMove;
+        public String fenBefore;
         public String playedSan;
         public String playedUci;
         public String bestUci;
         public String bestSan;
+        public String bestPv;
         public int evalBeforeCp;
         public int evalAfterCp;
         public int cpLoss;
         public Classification classification;
         public boolean critical;
+        public String explanation;
     }
 
     public static class GameReport {
@@ -47,17 +52,42 @@ public final class GameAnalyzer {
         public final List<Integer> evalGraphCp = new ArrayList<>();
         public double whiteAccuracy;
         public double blackAccuracy;
-        public int whiteBlunders, whiteMistakes, whiteInaccuracies;
-        public int blackBlunders, blackMistakes, blackInaccuracies;
+        public double whiteAcpl;
+        public double blackAcpl;
+        public double openingAcc = 100.0;
+        public double middlegameAcc = 100.0;
+        public double endgameAcc = 100.0;
+        public int whiteBlunders, whiteMistakes, whiteInaccuracies, whiteMissedWins;
+        public int blackBlunders, blackMistakes, blackInaccuracies, blackMissedWins;
         public String annotatedPgn;
+
+        public List<MoveReport> getMistakeRetryPositions() {
+            List<MoveReport> out = new ArrayList<>();
+            for (MoveReport m : moves) {
+                if (m.classification == Classification.MISTAKE
+                        || m.classification == Classification.BLUNDER
+                        || m.classification == Classification.MISSED_WIN) {
+                    out.add(m);
+                }
+            }
+            return out;
+        }
+
+        public String weakestPhase() {
+            if (openingAcc <= middlegameAcc && openingAcc <= endgameAcc) return "Opening";
+            if (middlegameAcc <= openingAcc && middlegameAcc <= endgameAcc) return "Middlegame";
+            return "Endgame";
+        }
 
         public String summaryText() {
             return String.format(Locale.US,
-                    "White Accuracy: %.1f%%  (?! %d  ? %d  ?? %d)\n" +
-                    "Black Accuracy: %.1f%%  (?! %d  ? %d  ?? %d)\n" +
+                    "White: %.1f%% acc (ACPL %.0f) | ?! %d  ? %d  ?? %d  MW %d\n" +
+                    "Black: %.1f%% acc (ACPL %.0f) | ?! %d  ? %d  ?? %d  MW %d\n" +
+                    "Phases: Open %.1f%% · Mid %.1f%% · End %.1f%% (Focus: %s)\n" +
                     "Analyzed %d moves with Stockfish",
-                    whiteAccuracy, whiteInaccuracies, whiteMistakes, whiteBlunders,
-                    blackAccuracy, blackInaccuracies, blackMistakes, blackBlunders,
+                    whiteAccuracy, whiteAcpl, whiteInaccuracies, whiteMistakes, whiteBlunders, whiteMissedWins,
+                    blackAccuracy, blackAcpl, blackInaccuracies, blackMistakes, blackBlunders, blackMissedWins,
+                    openingAcc, middlegameAcc, endgameAcc, weakestPhase(),
                     moves.size());
         }
     }
@@ -81,7 +111,10 @@ public final class GameAnalyzer {
         int prevCp = 20;
         report.evalGraphCp.add(prevCp);
         double wAccSum = 0, bAccSum = 0;
+        long wCpLossSum = 0, bCpLossSum = 0;
         int wCount = 0, bCount = 0;
+        double openSum = 0, midSum = 0, endSum = 0;
+        int openN = 0, midN = 0, endN = 0;
 
         StringBuilder pgn = new StringBuilder();
         pgn.append("[Event \"Chess Vision SF19 Game Report\"]\n\n");
@@ -90,10 +123,13 @@ public final class GameAnalyzer {
             String uci = playedUcis.get(i);
             boolean white = g.isWhiteTurn();
             String fenBefore = g.getFen();
+            boolean onlyOneLegal = g.getLegalMoves().size() == 1;
+            int nonKingPieces = countNonKingPieces(g);
 
             StockfishEngine.AnalysisLine bestBefore = engine.evaluatePositionSync(fenBefore, evalDepth, movetimeMs);
             String bestUci = (bestBefore != null && bestBefore.bestMoveUci != null) ? bestBefore.bestMoveUci : uci;
             String bestSan = g.uciToSan(bestUci);
+            String bestPv = (bestBefore != null && bestBefore.pv != null) ? bestBefore.pv : bestUci;
             int evalBefore = toCp(bestBefore, prevCp);
 
             String playedSan = g.uciToSan(uci);
@@ -103,40 +139,58 @@ public final class GameAnalyzer {
             int evalAfter = toCp(afterLine, evalBefore);
 
             // Loss from moving side's perspective
-            int loss = white ? (evalBefore - evalAfter) : (evalAfter - evalBefore);
+            int evalBeforeForMover = white ? evalBefore : -evalBefore;
+            int evalAfterForMover = white ? evalAfter : -evalAfter;
+            int loss = evalBeforeForMover - evalAfterForMover;
             if (uci.equalsIgnoreCase(bestUci)) {
                 loss = 0;
             }
             loss = Math.max(0, loss);
 
-            Classification cls = classify(loss, uci.equalsIgnoreCase(bestUci));
+            Classification cls = classify(loss, uci.equalsIgnoreCase(bestUci), onlyOneLegal,
+                    evalBeforeForMover, evalAfterForMover);
             MoveReport mr = new MoveReport();
             mr.ply = i + 1;
             mr.whiteMove = white;
+            mr.fenBefore = fenBefore;
             mr.playedSan = playedSan;
             mr.playedUci = uci;
             mr.bestUci = bestUci;
             mr.bestSan = bestSan;
+            mr.bestPv = bestPv;
             mr.evalBeforeCp = evalBefore;
             mr.evalAfterCp = evalAfter;
             mr.cpLoss = loss;
             mr.classification = cls;
-            mr.critical = loss >= 100;
+            mr.critical = loss >= 100 || cls == Classification.MISSED_WIN;
+            mr.explanation = buildExplanation(mr);
             report.moves.add(mr);
             report.evalGraphCp.add(evalAfter);
 
             double moveAcc = Math.max(0.0, Math.min(100.0, 103.1668 * Math.exp(-0.0045 * loss) - 3.1668));
+            if (i < 20) {
+                openSum += moveAcc; openN++;
+            } else if (nonKingPieces > 10) {
+                midSum += moveAcc; midN++;
+            } else {
+                endSum += moveAcc; endN++;
+            }
+
             if (white) {
                 wAccSum += moveAcc;
+                wCpLossSum += loss;
                 wCount++;
                 if (cls == Classification.INACCURACY) report.whiteInaccuracies++;
                 else if (cls == Classification.MISTAKE) report.whiteMistakes++;
+                else if (cls == Classification.MISSED_WIN) report.whiteMissedWins++;
                 else if (cls == Classification.BLUNDER) report.whiteBlunders++;
             } else {
                 bAccSum += moveAcc;
+                bCpLossSum += loss;
                 bCount++;
                 if (cls == Classification.INACCURACY) report.blackInaccuracies++;
                 else if (cls == Classification.MISTAKE) report.blackMistakes++;
+                else if (cls == Classification.MISSED_WIN) report.blackMissedWins++;
                 else if (cls == Classification.BLUNDER) report.blackBlunders++;
             }
 
@@ -144,6 +198,7 @@ public final class GameAnalyzer {
             pgn.append(playedSan);
             if (cls == Classification.INACCURACY) pgn.append("?! {Best: ").append(bestSan).append("}");
             else if (cls == Classification.MISTAKE) pgn.append("? {Best: ").append(bestSan).append("}");
+            else if (cls == Classification.MISSED_WIN) pgn.append("? {Missed win, best: ").append(bestSan).append("}");
             else if (cls == Classification.BLUNDER) pgn.append("?? {Best: ").append(bestSan).append("}");
             pgn.append(' ');
 
@@ -153,9 +208,45 @@ public final class GameAnalyzer {
 
         report.whiteAccuracy = wCount > 0 ? wAccSum / wCount : 100.0;
         report.blackAccuracy = bCount > 0 ? bAccSum / bCount : 100.0;
+        report.whiteAcpl = wCount > 0 ? (double) wCpLossSum / wCount : 0.0;
+        report.blackAcpl = bCount > 0 ? (double) bCpLossSum / bCount : 0.0;
+        report.openingAcc = openN > 0 ? openSum / openN : 100.0;
+        report.middlegameAcc = midN > 0 ? midSum / midN : 100.0;
+        report.endgameAcc = endN > 0 ? endSum / endN : 100.0;
         pgn.append(g.getGameResult());
         report.annotatedPgn = pgn.toString().trim();
         return report;
+    }
+
+    public static String buildExplanation(MoveReport mr) {
+        if (mr == null) return "";
+        String side = mr.whiteMove ? "White" : "Black";
+        String beforeStr = formatCp(mr.evalBeforeCp);
+        String afterStr = formatCp(mr.evalAfterCp);
+        if (mr.classification == Classification.BEST || mr.classification == Classification.FORCED) {
+            return String.format(Locale.US, "%s played %s (%s). Evaluation stayed at %s.",
+                    side, mr.playedSan, mr.classification.label, afterStr);
+        }
+        String pvNote = (mr.bestPv != null && !mr.bestPv.isEmpty()) ? (" Line: " + mr.bestPv) : "";
+        return String.format(Locale.US,
+                "%s played %s (%s, -%.2f pawns). Engine preferred %s (eval %s -> %s).%s",
+                side, mr.playedSan, mr.classification.label, mr.cpLoss / 100.0,
+                mr.bestSan, beforeStr, afterStr, pvNote);
+    }
+
+    private static String formatCp(int cp) {
+        return String.format(Locale.US, "%+.2f", cp / 100.0);
+    }
+
+    private static int countNonKingPieces(ChessGame g) {
+        int count = 0;
+        for (int r = 0; r < 8; r++) {
+            for (int c = 0; c < 8; c++) {
+                char p = g.getPiece(r, c);
+                if (p != '.' && Character.toLowerCase(p) != 'k') count++;
+            }
+        }
+        return count;
     }
 
     private static int toCp(StockfishEngine.AnalysisLine line, int fallback) {
@@ -166,8 +257,13 @@ public final class GameAnalyzer {
         return line.scoreCp != null ? line.scoreCp : fallback;
     }
 
-    private static Classification classify(int cpLoss, boolean isBest) {
+    public static Classification classify(int cpLoss, boolean isBest, boolean onlyOneLegal,
+                                          int evalBeforeForMover, int evalAfterForMover) {
+        if (onlyOneLegal) return Classification.FORCED;
         if (isBest || cpLoss <= 10) return Classification.BEST;
+        if (evalBeforeForMover >= 250 && evalAfterForMover <= 60 && cpLoss >= 150) {
+            return Classification.MISSED_WIN;
+        }
         if (cpLoss <= 25) return Classification.EXCELLENT;
         if (cpLoss <= 55) return Classification.GOOD;
         if (cpLoss <= 115) return Classification.INACCURACY;

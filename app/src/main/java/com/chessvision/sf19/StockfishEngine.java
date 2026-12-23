@@ -34,6 +34,8 @@ public class StockfishEngine {
         public int multipv;
         public Integer scoreCp;   // White perspective, centipawns
         public Integer scoreMate; // White perspective, moves to mate
+        public long nodes;
+        public long nps;
         public String pv;
         public String bestMoveUci;
     }
@@ -57,9 +59,13 @@ public class StockfishEngine {
 
     private String mode = "light"; // "light" or "normal"
     private int depth = 16;
+    private int moveTimeMs = 0; // 0 = depth-based
     private int multiPv = 3;
     private int threads = 4;
     private int hashMb = 32;
+    private boolean chess960 = false;
+    private String customBinaryPath = null;
+    private String engineName = "Stockfish 19";
     private String currentTurn = "w";
     private volatile int searchGeneration = 0;
 
@@ -85,6 +91,37 @@ public class StockfishEngine {
 
     public void setDepth(int depth) {
         this.depth = Math.max(4, Math.min(25, depth));
+    }
+
+    public void setMoveTimeMs(int moveTimeMs) {
+        this.moveTimeMs = Math.max(0, Math.min(30000, moveTimeMs));
+    }
+
+    public void setChess960(boolean enabled) {
+        this.chess960 = enabled;
+        if (nativeReady) {
+            sendNativeUci("setoption name UCI_Chess960 value " + (enabled ? "true" : "false"));
+        }
+    }
+
+    public void setCustomBinaryPath(String path) {
+        this.customBinaryPath = (path != null && !path.trim().isEmpty()) ? path.trim() : null;
+    }
+
+    public String getEngineName() {
+        return engineName;
+    }
+
+    public static boolean isBinaryAvailable(Context ctx, String customPath) {
+        if (customPath != null && !customPath.trim().isEmpty()) {
+            File f = new File(customPath.trim());
+            return f.exists() && f.isFile() && f.canExecute();
+        }
+        if (ctx == null) return false;
+        String libDir = ctx.getApplicationInfo().nativeLibraryDir;
+        File bin = new File(libDir, "libstockfish.so");
+        if (!bin.exists()) bin = new File(libDir, "libstockfish19.so");
+        return bin.exists() && bin.canExecute();
     }
 
     public void setThreads(int threads) {
@@ -128,6 +165,16 @@ public class StockfishEngine {
 
     public boolean isNativeReady() {
         return nativeReady;
+    }
+
+    public void restart() {
+        if (nativeProcess != null) {
+            nativeProcess.destroy();
+            nativeProcess = null;
+        }
+        nativeWriter = null;
+        nativeReady = false;
+        start();
     }
 
     private final Object syncLock = new Object();
@@ -204,9 +251,14 @@ public class StockfishEngine {
 
     private boolean tryStartNativeBinary() {
         try {
-            String libDir = context.getApplicationInfo().nativeLibraryDir;
-            File bin = new File(libDir, "libstockfish.so");
-            if (!bin.exists()) bin = new File(libDir, "libstockfish19.so");
+            File bin;
+            if (customBinaryPath != null && !customBinaryPath.isEmpty()) {
+                bin = new File(customBinaryPath);
+            } else {
+                String libDir = context.getApplicationInfo().nativeLibraryDir;
+                bin = new File(libDir, "libstockfish.so");
+                if (!bin.exists()) bin = new File(libDir, "libstockfish19.so");
+            }
             if (!bin.exists() || !bin.canExecute()) return false;
 
             nativeProcess = new ProcessBuilder(bin.getAbsolutePath()).redirectErrorStream(true).start();
@@ -225,8 +277,9 @@ public class StockfishEngine {
             sendNativeUci("uci");
             sendNativeUci("setoption name Threads value " + this.threads);
             sendNativeUci("setoption name Hash value " + this.hashMb);
+            if (chess960) sendNativeUci("setoption name UCI_Chess960 value true");
             nativeReady = true;
-            notifyStatus("Stockfish 19 Native Ready", true);
+            notifyStatus(engineName + " Native Ready", true);
             return true;
         } catch (Exception e) {
             return false;
@@ -284,12 +337,16 @@ public class StockfishEngine {
         String[] parts = fen.split("\\s+");
         currentTurn = parts.length > 1 ? parts[1] : "w";
         final int gen = ++searchGeneration;
+        String goCmd = moveTimeMs > 0
+                ? ("go depth " + depth + " movetime " + moveTimeMs)
+                : ("go depth " + depth);
 
         if (nativeReady) {
             sendNativeUci("stop");
             sendNativeUci("setoption name MultiPV value " + multiPv);
+            sendNativeUci("setoption name UCI_Chess960 value " + (chess960 ? "true" : "false"));
             sendNativeUci("position fen " + fen);
-            sendNativeUci("go depth " + depth);
+            sendNativeUci(goCmd);
             return;
         }
 
@@ -299,7 +356,7 @@ public class StockfishEngine {
                 webView.evaluateJavascript("window.sfCommand('stop')", null);
                 webView.evaluateJavascript("window.sfCommand('setoption name MultiPV value " + multiPv + "')", null);
                 webView.evaluateJavascript("window.sfCommand('position fen " + safeFen + "')", null);
-                webView.evaluateJavascript("window.sfCommand('go depth " + depth + "')", null);
+                webView.evaluateJavascript("window.sfCommand('" + goCmd + "')", null);
             });
             return;
         }
@@ -343,6 +400,14 @@ public class StockfishEngine {
 
     private void handleUciLine(String line) {
         if (line == null) return;
+        if (line.startsWith("id name ")) {
+            String name = line.substring(8).trim();
+            if (!name.isEmpty()) {
+                this.engineName = name;
+                notifyStatus(name + " Native Ready", true);
+            }
+            return;
+        }
         if (line.startsWith("bestmove ")) {
             String[] p = line.split("\\s+");
             String bm = p.length > 1 ? p[1] : "";
@@ -359,12 +424,25 @@ public class StockfishEngine {
             });
             return;
         }
-        if (!line.startsWith("info ") || !line.contains(" pv ") || !line.contains(" score ")) return;
+        AnalysisLine info = parseUciInfoLine(line, currentTurn);
+        if (info == null) return;
+        if (syncMode) {
+            if (info.multipv == 1) syncBestLine = info;
+            return;
+        }
+        mainHandler.post(() -> {
+            if (listener != null) listener.onAnalysisUpdate(info);
+        });
+    }
 
+    public static AnalysisLine parseUciInfoLine(String line, String turn) {
+        if (line == null || !line.startsWith("info ") || !line.contains(" pv ") || !line.contains(" score ")) {
+            return null;
+        }
         String[] tokens = line.trim().split("\\s+");
         AnalysisLine info = new AnalysisLine();
         info.multipv = 1;
-        int sign = "b".equals(currentTurn) ? -1 : 1;
+        int sign = "b".equals(turn) ? -1 : 1;
 
         for (int i = 1; i < tokens.length; i++) {
             String t = tokens[i];
@@ -372,6 +450,10 @@ public class StockfishEngine {
                 info.depth = safeInt(tokens[++i], 0);
             } else if ("multipv".equals(t) && i + 1 < tokens.length) {
                 info.multipv = safeInt(tokens[++i], 1);
+            } else if ("nodes".equals(t) && i + 1 < tokens.length) {
+                info.nodes = safeLong(tokens[++i], 0L);
+            } else if ("nps".equals(t) && i + 1 < tokens.length) {
+                info.nps = safeLong(tokens[++i], 0L);
             } else if ("score".equals(t) && i + 2 < tokens.length) {
                 String kind = tokens[++i];
                 int val = safeInt(tokens[++i], 0) * sign;
@@ -388,16 +470,7 @@ public class StockfishEngine {
                 break;
             }
         }
-
-        if (info.pv != null && !info.pv.isEmpty()) {
-            if (syncMode) {
-                if (info.multipv == 1) syncBestLine = info;
-                return;
-            }
-            mainHandler.post(() -> {
-                if (listener != null) listener.onAnalysisUpdate(info);
-            });
-        }
+        return (info.pv != null && !info.pv.isEmpty()) ? info : null;
     }
 
     private void runJavaFallback(String fen, int gen) {
@@ -508,6 +581,10 @@ public class StockfishEngine {
 
     private static int safeInt(String s, int def) {
         try { return Integer.parseInt(s); } catch (Exception e) { return def; }
+    }
+
+    private static long safeLong(String s, long def) {
+        try { return Long.parseLong(s); } catch (Exception e) { return def; }
     }
 
     private static String capitalize(String s) {

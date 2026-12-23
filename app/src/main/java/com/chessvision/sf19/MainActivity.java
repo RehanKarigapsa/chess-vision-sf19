@@ -9,7 +9,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -19,6 +22,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputType;
@@ -39,25 +43,35 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.Random;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Chess Vision SF19 v2.1.0 — Comprehensive Material 3 Chess Analysis,
- * Bots, Opening Explorer, Game Reports, Tactical Training, Lichess Import,
- * and Screen-Based Board Detection.
+ * Chess Vision SF19 v2.2.0 — Comprehensive Material 3 Chess Analysis,
+ * Bots, Opening Explorer, Game Reports, Tactical Training, Chess960,
+ * Engine-vs-Engine, Lichess/Chess.com Import, and Screen/Photo Board Detection.
  */
 public class MainActivity extends Activity {
 
     private static final int REQ_CAPTURE = 1001;
+    private static final int REQ_IMAGE_PICK = 1002;
+    private static final int REQ_CAMERA = 1003;
+    private static final int REQ_CUSTOM_ENGINE = 1004;
+    private static final int REQ_BACKUP_RESTORE = 1005;
+    private static final int REQ_PERM_CAMERA = 2001;
 
     private static final String PREFS = "chess_vision_prefs";
     private static final String KEY_DEPTH = "depth";
+    private static final String KEY_MOVETIME = "movetime_ms";
     private static final String KEY_THREADS = "threads";
     private static final String KEY_HASH = "hash";
     private static final String KEY_MULTIPV = "multipv";
@@ -68,6 +82,11 @@ public class MainActivity extends Activity {
     private static final String KEY_COORDS = "show_coords";
     private static final String KEY_ARROW = "show_arrow";
     private static final String KEY_THREATS = "show_threats";
+    private static final String KEY_SOUND = "sound_enabled";
+    private static final String KEY_HAPTIC = "haptic_enabled";
+    private static final String KEY_ANIM_SPEED = "anim_speed_ms";
+    private static final String KEY_ASSIST_HINTS = "assist_hints";
+    private static final String KEY_ASSIST_FEEDBACK = "assist_feedback";
     private static final String KEY_ARCHIVE = "games_archive";
 
     private static final int MODE_ANALYSIS = 0;
@@ -83,6 +102,8 @@ public class MainActivity extends Activity {
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
 
     private StockfishEngine engine;
+    private EngineManager engineManager;
+    private SoundFeedbackManager soundManager;
     private SharedPreferences prefs;
 
     private int appMode = MODE_ANALYSIS;
@@ -96,6 +117,7 @@ public class MainActivity extends Activity {
     private boolean pvExpanded = true;
     private int multiPv = 2;
     private int maxDepth = 16;
+    private int moveTimeMs = 0;
     private int threads = 4;
     private int hashMb = 32;
     private int boardTheme = ChessBoardView.THEME_WOOD;
@@ -105,9 +127,22 @@ public class MainActivity extends Activity {
     private boolean showCoords = true;
     private boolean showArrow = true;
     private boolean showThreats = false;
+    private boolean soundEnabled = true;
+    private boolean hapticEnabled = true;
+    private int animSpeedMs = 140;
+    private boolean assistHints = true;
+    private boolean assistFeedback = true;
+    private boolean eveRunning = false;
+    private boolean evePaused = false;
+    private BotManager.BotProfile eveWhiteBot = BotManager.BOTS.get(3);
+    private BotManager.BotProfile eveBlackBot = BotManager.BOTS.get(4);
+    private GameAnalyzer.GameReport lastReport = null;
+    private List<GameAnalyzer.MoveReport> retryMistakes = null;
+    private int retryIdx = 0;
+    private boolean retryActive = false;
     private char editorSelectedPiece = 'P';
     private String engineStatusText = "Starting Stockfish 19…";
-    private String versionName = "2.1.0";
+    private String versionName = "2.2.0";
 
     // UI Views
     private FrameLayout rootFrame;
@@ -208,6 +243,15 @@ public class MainActivity extends Activity {
                     Toast.makeText(this, "Imported shared game/position", Toast.LENGTH_SHORT).show();
                 }
             }
+        } else if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) {
+            try (InputStream is = getContentResolver().openInputStream(intent.getData())) {
+                String txt = readAllStream(is);
+                if (txt != null && !txt.trim().isEmpty() && loadPgnOrFen(txt)) {
+                    Toast.makeText(this, "Opened PGN file", Toast.LENGTH_SHORT).show();
+                }
+            } catch (Exception e) {
+                Toast.makeText(this, "Could not open file: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+            }
         }
     }
 
@@ -225,6 +269,7 @@ public class MainActivity extends Activity {
 
     private void loadPreferences() {
         this.maxDepth = prefs.getInt(KEY_DEPTH, 16);
+        this.moveTimeMs = prefs.getInt(KEY_MOVETIME, 0);
         this.threads = prefs.getInt(KEY_THREADS, 4);
         this.hashMb = prefs.getInt(KEY_HASH, 32);
         this.multiPv = prefs.getInt(KEY_MULTIPV, 2);
@@ -235,14 +280,30 @@ public class MainActivity extends Activity {
         this.showCoords = prefs.getBoolean(KEY_COORDS, true);
         this.showArrow = prefs.getBoolean(KEY_ARROW, true);
         this.showThreats = prefs.getBoolean(KEY_THREATS, false);
+        this.soundEnabled = prefs.getBoolean(KEY_SOUND, true);
+        this.hapticEnabled = prefs.getBoolean(KEY_HAPTIC, true);
+        this.animSpeedMs = prefs.getInt(KEY_ANIM_SPEED, 140);
+        this.assistHints = prefs.getBoolean(KEY_ASSIST_HINTS, true);
+        this.assistFeedback = prefs.getBoolean(KEY_ASSIST_FEEDBACK, true);
+
+        this.soundManager = new SoundFeedbackManager(this);
+        this.soundManager.setSoundEnabled(this.soundEnabled);
+        this.soundManager.setHapticEnabled(this.hapticEnabled);
+        this.engineManager = new EngineManager(this);
     }
 
     private void initEngine() {
         this.engine = new StockfishEngine(this);
+        EngineManager.EngineProfile active = this.engineManager.getActiveEngine();
+        if (active != null && !active.bundled && active.available) {
+            this.engine.setCustomBinaryPath(active.binaryPath);
+        }
         this.engine.setDepth(this.maxDepth);
+        this.engine.setMoveTimeMs(this.moveTimeMs);
         this.engine.setThreads(this.threads);
         this.engine.setHash(this.hashMb);
         this.engine.setMultiPv(this.multiPv);
+        this.engine.setChess960(this.game.isChess960());
         this.engine.setListener(new StockfishEngine.Listener() {
             @Override
             public void onEngineStatus(String status, boolean isStockfish19) {
@@ -265,11 +326,23 @@ public class MainActivity extends Activity {
 
             @Override
             public void onBestMove(String bestMoveUci) {
+                if (eveRunning && !evePaused && bestMoveUci != null && bestMoveUci.length() >= 4) {
+                    playBestMoveAndContinueEve(bestMoveUci);
+                    return;
+                }
                 if (appMode == MODE_PLAY_BOT && game.isWhiteTurn() != playAsWhite
                         && bestMoveUci != null && bestMoveUci.length() >= 4) {
+                    int[] fr = ChessGame.parseSq(bestMoveUci.substring(0, 2));
+                    int[] to = ChessGame.parseSq(bestMoveUci.substring(2, 4));
+                    char movingP = fr != null ? game.getPiece(fr[0], fr[1]) : '.';
+                    boolean wasCap = to != null && game.getPiece(to[0], to[1]) != '.';
                     if (game.makeUciMove(bestMoveUci)) {
                         playedUci.add(bestMoveUci);
                         forwardUci.clear();
+                        if (fr != null && to != null && boardView != null) {
+                            boardView.animateMove(fr[0], fr[1], to[0], to[1], movingP);
+                        }
+                        playMoveSound(wasCap);
                         refreshAllUi();
                         if (game.isGameOver()) {
                             onBotGameFinished();
@@ -663,7 +736,16 @@ public class MainActivity extends Activity {
             game.toggleTurn();
             updatePlayerLabels();
         }));
+        actions.addView(makeSmallPill("Rights/EP", M3Expressive.surfaceHigh(), M3Expressive.onSurface(), v ->
+                showEditorMetadataDialog()));
+        actions.addView(makeSmallPill("Save Pos", M3Expressive.surfaceHigh(), M3Expressive.onSurface(), v ->
+                showSavePositionDialog()));
         actions.addView(makeSmallPill("Analyze", M3Expressive.secondary(), M3Expressive.onSecondary(), v -> {
+            String f = game.getFen();
+            if (!f.contains("K") || !f.contains("k")) {
+                Toast.makeText(this, "Invalid position (need both kings)", Toast.LENGTH_SHORT).show();
+                return;
+            }
             setAppMode(MODE_ANALYSIS, 0);
             triggerAnalysisIfActive();
         }));
@@ -810,13 +892,33 @@ public class MainActivity extends Activity {
             setDrawerOpen(false);
             startScreenVision();
         }));
-        list.addView(makeDrawerItem(7, "🌐", "Lichess & PGN Import", v -> {
+        list.addView(makeDrawerItem(7, "🖼", "Photo / Camera Board Scan", v -> {
+            setDrawerOpen(false);
+            showPhotoRecognitionDialog();
+        }));
+        list.addView(makeDrawerItem(8, "🌐", "Lichess, Chess.com & PGN", v -> {
             setDrawerOpen(false);
             showLichessAndImportDialog();
         }));
-        list.addView(makeDrawerItem(8, "🗂", "Games Archive", v -> {
+        list.addView(makeDrawerItem(9, "🗂", "Games Archive", v -> {
             setDrawerOpen(false);
             showArchiveDialog();
+        }));
+        list.addView(makeDrawerItem(10, "📌", "Position Library (FEN)", v -> {
+            setDrawerOpen(false);
+            showPositionLibraryDialog();
+        }));
+        list.addView(makeDrawerItem(11, "🎲", "Chess960 (Fischer Random)", v -> {
+            setDrawerOpen(false);
+            showChess960Dialog();
+        }));
+        list.addView(makeDrawerItem(12, "⚔", "Engine vs Engine Match", v -> {
+            setDrawerOpen(false);
+            showEngineVsEngineDialog();
+        }));
+        list.addView(makeDrawerItem(13, "🔌", "Hardware Board (Bluetooth)", v -> {
+            setDrawerOpen(false);
+            showHardwareBoardDialog();
         }));
 
         View div = new View(this);
@@ -827,11 +929,11 @@ public class MainActivity extends Activity {
         divLp.bottomMargin = dp(8);
         list.addView(div, divLp);
 
-        list.addView(makeDrawerItem(9, "⚙", "Settings", v -> {
+        list.addView(makeDrawerItem(14, "⚙", "Settings & Backup", v -> {
             setDrawerOpen(false);
             showSettingsDialog();
         }));
-        list.addView(makeDrawerItem(10, "ℹ", "About", v -> {
+        list.addView(makeDrawerItem(15, "ℹ", "About", v -> {
             setDrawerOpen(false);
             showAboutDialog();
         }));
@@ -932,9 +1034,19 @@ public class MainActivity extends Activity {
             handlePuzzleMove(move.toUci());
             return;
         }
+        if (this.retryActive && this.retryMistakes != null && this.retryIdx < this.retryMistakes.size()) {
+            handleMistakeRetryMove(move);
+            return;
+        }
+        char movingPiece = this.game.getPiece(move.fromRow, move.fromCol);
+        boolean wasCapture = this.game.getPiece(move.toRow, move.toCol) != '.' || move.isEnPassant;
         if (this.game.makeMove(move)) {
             this.playedUci.add(move.toUci());
             this.forwardUci.clear();
+            if (this.boardView != null) {
+                this.boardView.animateMove(move.fromRow, move.fromCol, move.toRow, move.toCol, movingPiece);
+            }
+            playMoveSound(wasCapture);
             refreshAllUi();
             if (this.appMode == MODE_PLAY_BOT && this.game.isGameOver()) {
                 onBotGameFinished();
@@ -1195,6 +1307,17 @@ public class MainActivity extends Activity {
             return;
         }
         boolean any = false;
+        StockfishEngine.AnalysisLine first = this.pvLines[0];
+        if (first != null && (first.depth > 0 || first.nodes > 0)) {
+            TextView meta = new TextView(this);
+            String npsStr = first.nps > 0 ? String.format(Locale.US, " · %.1fk nps", first.nps / 1000.0) : "";
+            String nodesStr = first.nodes > 0 ? String.format(Locale.US, " · %.1fk nodes", first.nodes / 1000.0) : "";
+            meta.setText(engine.getEngineName() + " · d" + first.depth + nodesStr + npsStr);
+            meta.setTextColor(M3Expressive.onSurfaceVariant());
+            meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+            meta.setPadding(0, 0, 0, dp(2));
+            this.pvContainer.addView(meta);
+        }
         for (int i = 0; i < this.multiPv && i < 3; i++) {
             StockfishEngine.AnalysisLine line = this.pvLines[i];
             if (line == null) continue;
@@ -1245,68 +1368,100 @@ public class MainActivity extends Activity {
     // ==================== MORE SHEET & ANNOTATIONS ====================
 
     private void showMoreSheet() {
-        String[] opts = {
-                "New Game (Reset)",
-                "Load FEN / PGN",
-                "Copy FEN",
-                "Copy / Share PGN",
-                "Game Report (Analyze All Moves)",
-                "Annotation Mode: " + (boardView.isAnnotationMode() ? "ON (Tap to exit)" : "OFF"),
-                "Annotation Color (Green / Red / Blue / Yellow)",
-                "Clear Board Annotations",
-                "Save Current Line to Opening Book",
-                "Engine & Board Settings"
-        };
+        List<String> optList = new ArrayList<>();
+        optList.add("New Game (Reset)");
+        optList.add("Load FEN / PGN");
+        optList.add("Copy FEN");
+        optList.add("Copy / Share PGN");
+        optList.add("Game Report (Analyze All Moves)");
+        optList.add("Save Position to Library");
+        optList.add("Annotation Mode: " + (boardView.isAnnotationMode() ? "ON (Tap to exit)" : "OFF"));
+        optList.add("Annotation Color (Green / Red / Blue / Yellow)");
+        optList.add("Undo Last Annotation");
+        optList.add("Clear Board Annotations");
+        optList.add("Save Current Line to Opening Book");
+        if (appMode == MODE_PLAY_BOT) {
+            if (assistHints) optList.add("Get Move Hint");
+            optList.add("Resign vs Bot");
+            optList.add("Offer Draw");
+        }
+        if (eveRunning) {
+            optList.add(evePaused ? "Resume Engine Match" : "Pause Engine Match");
+            optList.add("Stop Engine Match");
+        }
+        optList.add("Engine & Board Settings");
+        String[] opts = optList.toArray(new String[0]);
         new AlertDialog.Builder(this)
                 .setTitle("Board & Analysis Options")
                 .setItems(opts, (d, which) -> {
-                    switch (which) {
-                        case 0:
-                            game.reset();
-                            playedUci.clear();
-                            forwardUci.clear();
-                            evalBarView.reset();
-                            evalGraphView.setEvals(null);
+                    String sel = opts[which];
+                    if (sel.startsWith("New Game")) {
+                        retryActive = false;
+                        eveRunning = false;
+                        game.reset();
+                        engine.setChess960(false);
+                        playedUci.clear();
+                        forwardUci.clear();
+                        evalBarView.reset();
+                        evalGraphView.setEvals(null);
+                        setAppMode(MODE_ANALYSIS, 0);
+                        triggerAnalysisIfActive();
+                    } else if (sel.startsWith("Load FEN")) {
+                        showLoadFenPgnDialog();
+                    } else if (sel.equals("Copy FEN")) {
+                        copyText("FEN", game.getFen());
+                    } else if (sel.startsWith("Copy / Share")) {
+                        sharePgn(game.toPgn("Chess Vision SF19", "White", "Black"));
+                    } else if (sel.startsWith("Game Report")) {
+                        runGameReport();
+                    } else if (sel.startsWith("Save Position")) {
+                        showSavePositionDialog();
+                    } else if (sel.startsWith("Annotation Mode")) {
+                        boardView.setAnnotationMode(!boardView.isAnnotationMode());
+                        Toast.makeText(this, boardView.isAnnotationMode()
+                                ? "Annotation Mode ON: tap squares or drag arrows"
+                                : "Annotation Mode OFF", Toast.LENGTH_SHORT).show();
+                    } else if (sel.startsWith("Annotation Color")) {
+                        String[] cols = {"Green", "Red", "Blue", "Yellow"};
+                        int[] vals = {ChessBoardView.ANNO_GREEN, ChessBoardView.ANNO_RED,
+                                ChessBoardView.ANNO_BLUE, ChessBoardView.ANNO_YELLOW};
+                        new AlertDialog.Builder(this).setTitle("Annotation Color")
+                                .setItems(cols, (dd, cIdx) -> {
+                                    boardView.setAnnotationColor(vals[cIdx]);
+                                    boardView.setAnnotationMode(true);
+                                }).show();
+                    } else if (sel.equals("Undo Last Annotation")) {
+                        boardView.undoAnnotation();
+                    } else if (sel.equals("Clear Board Annotations")) {
+                        boardView.clearAnnotations();
+                    } else if (sel.startsWith("Save Current Line")) {
+                        showSaveCustomOpeningDialog();
+                    } else if (sel.equals("Get Move Hint")) {
+                        showMoveHint();
+                    } else if (sel.equals("Resign vs Bot")) {
+                        BotManager.recordMatch(prefs, activeBot, playAsWhite, playAsWhite ? "0-1" : "1-0", playedUci.size());
+                        setAppMode(MODE_ANALYSIS, 0);
+                        Toast.makeText(this, "You resigned.", Toast.LENGTH_SHORT).show();
+                    } else if (sel.equals("Offer Draw")) {
+                        StockfishEngine.AnalysisLine l = pvLines[0];
+                        int cp = (l != null && l.scoreCp != null) ? l.scoreCp : 0;
+                        boolean botAccepts = playAsWhite ? cp >= -30 : cp <= 30;
+                        if (botAccepts) {
+                            BotManager.recordMatch(prefs, activeBot, playAsWhite, "1/2-1/2", playedUci.size());
                             setAppMode(MODE_ANALYSIS, 0);
-                            triggerAnalysisIfActive();
-                            break;
-                        case 1:
-                            showLoadFenPgnDialog();
-                            break;
-                        case 2:
-                            copyText("FEN", game.getFen());
-                            break;
-                        case 3:
-                            sharePgn(game.toPgn("Chess Vision SF19", "White", "Black"));
-                            break;
-                        case 4:
-                            runGameReport();
-                            break;
-                        case 5:
-                            boardView.setAnnotationMode(!boardView.isAnnotationMode());
-                            Toast.makeText(this, boardView.isAnnotationMode()
-                                    ? "Annotation Mode ON: tap squares or drag arrows"
-                                    : "Annotation Mode OFF", Toast.LENGTH_SHORT).show();
-                            break;
-                        case 6:
-                            String[] cols = {"Green", "Red", "Blue", "Yellow"};
-                            int[] vals = {ChessBoardView.ANNO_GREEN, ChessBoardView.ANNO_RED,
-                                    ChessBoardView.ANNO_BLUE, ChessBoardView.ANNO_YELLOW};
-                            new AlertDialog.Builder(this).setTitle("Annotation Color")
-                                    .setItems(cols, (dd, cIdx) -> {
-                                        boardView.setAnnotationColor(vals[cIdx]);
-                                        boardView.setAnnotationMode(true);
-                                    }).show();
-                            break;
-                        case 7:
-                            boardView.clearAnnotations();
-                            break;
-                        case 8:
-                            showSaveCustomOpeningDialog();
-                            break;
-                        case 9:
-                            showSettingsDialog();
-                            break;
+                            Toast.makeText(this, activeBot.name + " accepted the draw!", Toast.LENGTH_LONG).show();
+                        } else {
+                            Toast.makeText(this, activeBot.name + " declined the draw.", Toast.LENGTH_SHORT).show();
+                        }
+                    } else if (sel.equals("Pause Engine Match") || sel.equals("Resume Engine Match")) {
+                        evePaused = !evePaused;
+                        if (!evePaused) triggerEveNextMove();
+                    } else if (sel.equals("Stop Engine Match")) {
+                        eveRunning = false;
+                        evePaused = false;
+                        Toast.makeText(this, "Engine match stopped.", Toast.LENGTH_SHORT).show();
+                    } else {
+                        showSettingsDialog();
                     }
                 })
                 .show();
@@ -1333,9 +1488,10 @@ public class MainActivity extends Activity {
                             progress.setMessage("Evaluating move " + done + " / " + total + "…")));
             uiHandler.post(() -> {
                 progress.dismiss();
+                lastReport = rep;
                 evalGraphView.setEvals(rep.evalGraphCp);
                 StringBuilder details = new StringBuilder();
-                details.append(rep.summaryText()).append("\n\nCritical Moves:\n");
+                details.append(rep.summaryText()).append("\n\nCritical Moments:\n");
                 int shown = 0;
                 for (GameAnalyzer.MoveReport mr : rep.moves) {
                     if (mr.critical || mr.classification != GameAnalyzer.Classification.BEST) {
@@ -1345,13 +1501,18 @@ public class MainActivity extends Activity {
                         if (++shown >= 12) break;
                     }
                 }
-                new AlertDialog.Builder(this)
+                AlertDialog.Builder dlg = new AlertDialog.Builder(this)
                         .setTitle("Game Analysis Report")
                         .setMessage(details.toString())
-                        .setPositiveButton("Share Annotated PGN", (dd, w) -> sharePgn(rep.annotatedPgn))
-                        .setNeutralButton("Copy PGN", (dd, w) -> copyText("Annotated PGN", rep.annotatedPgn))
-                        .setNegativeButton("Close", null)
-                        .show();
+                        .setPositiveButton("Why Blunder?", (dd, w) -> showBlunderExplanationsDialog(rep))
+                        .setNeutralButton("Share PGN", (dd, w) -> sharePgn(rep.annotatedPgn));
+                if (!rep.getMistakeRetryPositions().isEmpty()) {
+                    dlg.setNegativeButton("Retry Mistakes (" + rep.getMistakeRetryPositions().size() + ")",
+                            (dd, w) -> startMistakeRetry(rep));
+                } else {
+                    dlg.setNegativeButton("Close", null);
+                }
+                dlg.show();
             });
         });
     }
@@ -1378,12 +1539,13 @@ public class MainActivity extends Activity {
                         return;
                     }
                     activeBot = BotManager.BOTS.get(idx);
-                    String[] sides = {"Play as White", "Play as Black"};
+                    String[] sides = {"Play as White", "Play as Black", "Random Color"};
                     new AlertDialog.Builder(this)
                             .setTitle(activeBot.name + " (" + activeBot.elo + ")")
                             .setItems(sides, (dd, sideIdx) -> {
-                                playAsWhite = (sideIdx == 0);
+                                playAsWhite = (sideIdx == 0) || (sideIdx == 2 && new Random().nextBoolean());
                                 game.reset();
+                                engine.setChess960(false);
                                 playedUci.clear();
                                 forwardUci.clear();
                                 boardView.setFlipped(!playAsWhite);
@@ -1519,7 +1681,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_CAPTURE && resultCode == RESULT_OK && data != null) {
+        if (resultCode != RESULT_OK) return;
+        if (requestCode == REQ_CAPTURE && data != null) {
             Intent svc = new Intent(this, ScreenCaptureService.class);
             svc.putExtra("code", resultCode);
             svc.putExtra("data", data);
@@ -1529,33 +1692,144 @@ public class MainActivity extends Activity {
                 startService(svc);
             }
             Toast.makeText(this, "Screen Vision overlay started", Toast.LENGTH_SHORT).show();
+        } else if (requestCode == REQ_IMAGE_PICK && data != null && data.getData() != null) {
+            try (InputStream is = getContentResolver().openInputStream(data.getData())) {
+                Bitmap bmp = BitmapFactory.decodeStream(is);
+                if (bmp != null) recognizeBitmapIntoEditor(bmp, "Screenshot");
+            } catch (Exception e) {
+                Toast.makeText(this, "Image error: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+            }
+        } else if (requestCode == REQ_CAMERA && data != null && data.getExtras() != null) {
+            Object extra = data.getExtras().get("data");
+            if (extra instanceof Bitmap) {
+                recognizeBitmapIntoEditor((Bitmap) extra, "Camera Photo");
+            }
+        } else if (requestCode == REQ_CUSTOM_ENGINE && data != null && data.getData() != null) {
+            Uri uri = data.getData();
+            bgExecutor.execute(() -> {
+                try (InputStream is = getContentResolver().openInputStream(uri)) {
+                    EngineManager.EngineProfile p = engineManager.importCustomBinary("Custom UCI", is);
+                    engineManager.setActiveEngine(p.id);
+                    uiHandler.post(() -> {
+                        engine.setCustomBinaryPath(p.binaryPath);
+                        engine.restart();
+                        Toast.makeText(this, "Imported UCI engine: " + p.name, Toast.LENGTH_SHORT).show();
+                    });
+                } catch (Exception e) {
+                    uiHandler.post(() -> Toast.makeText(this, "Engine import failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                }
+            });
+        } else if (requestCode == REQ_BACKUP_RESTORE && data != null && data.getData() != null) {
+            try (InputStream is = getContentResolver().openInputStream(data.getData())) {
+                String json = readAllStream(is);
+                String summary = BackupManager.validateBackup(json);
+                new AlertDialog.Builder(this)
+                        .setTitle("Confirm Restore")
+                        .setMessage(summary + "\n\nOverwrite current saved data?")
+                        .setPositiveButton("Restore", (d, w) -> {
+                            try {
+                                BackupManager.restoreBackupJson(this, json);
+                                loadPreferences();
+                                buildUi();
+                                refreshAllUi();
+                                Toast.makeText(this, "Backup restored!", Toast.LENGTH_SHORT).show();
+                            } catch (Exception e) {
+                                Toast.makeText(this, "Restore error: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                            }
+                        })
+                        .setNegativeButton("Cancel", null)
+                        .show();
+            } catch (Exception e) {
+                Toast.makeText(this, "Invalid backup: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            }
         }
     }
 
-    // ==================== LICHESS & PGN IMPORT ====================
+    // ==================== LICHESS, CHESS.COM & PGN IMPORT ====================
 
     private void showLichessAndImportDialog() {
-        String[] opts = {"Import Recent Lichess Games (by Username)", "Import Lichess Game (ID or URL)", "Paste FEN or PGN"};
+        String[] opts = {
+                "Import Lichess Games (by Username)",
+                "Import Lichess Game (ID or URL)",
+                "Import Chess.com Games (by Username)",
+                "Paste FEN or PGN (Multi-game supported)"
+        };
         new AlertDialog.Builder(this)
-                .setTitle("Lichess & External Import")
+                .setTitle("External Game Import")
                 .setItems(opts, (d, which) -> {
                     if (which == 0) {
-                        EditText inp = new EditText(this);
-                        inp.setHint("Lichess username");
-                        new AlertDialog.Builder(this).setTitle("Lichess Username").setView(inp)
-                                .setPositiveButton("Fetch", (dd, w) -> fetchLichessUser(inp.getText().toString()))
-                                .setNegativeButton("Cancel", null).show();
+                        promptSavedUsername(false, this::fetchLichessUser);
                     } else if (which == 1) {
                         EditText inp = new EditText(this);
                         inp.setHint("e.g. https://lichess.org/abcdef12");
                         new AlertDialog.Builder(this).setTitle("Lichess Game ID / URL").setView(inp)
                                 .setPositiveButton("Import", (dd, w) -> fetchLichessGame(inp.getText().toString()))
                                 .setNegativeButton("Cancel", null).show();
+                    } else if (which == 2) {
+                        promptSavedUsername(true, this::fetchChessComUser);
                     } else {
                         showLoadFenPgnDialog();
                     }
                 })
                 .show();
+    }
+
+    private interface UsernameCallback {
+        void onSelected(String username);
+    }
+
+    private void promptSavedUsername(boolean chessCom, UsernameCallback cb) {
+        List<String> saved = ChessComClient.getSavedUsernames(this, chessCom);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(8), dp(16), 0);
+        EditText inp = new EditText(this);
+        inp.setHint(chessCom ? "Chess.com username" : "Lichess username");
+        if (!saved.isEmpty()) inp.setText(saved.get(0));
+        box.addView(inp);
+        if (!saved.isEmpty()) {
+            TextView lbl = new TextView(this);
+            lbl.setText("Saved: " + TextUtils.join(", ", saved));
+            lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            lbl.setTextColor(M3Expressive.onSurfaceVariant());
+            lbl.setPadding(0, dp(6), 0, 0);
+            box.addView(lbl);
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(chessCom ? "Chess.com Username" : "Lichess Username")
+                .setView(box)
+                .setPositiveButton("Fetch", (dd, w) -> {
+                    String u = inp.getText().toString().trim();
+                    if (!u.isEmpty()) {
+                        ChessComClient.saveUsername(this, chessCom, u);
+                        cb.onSelected(u);
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void fetchChessComUser(String user) {
+        if (user == null || user.trim().isEmpty()) return;
+        Toast.makeText(this, "Fetching Chess.com games…", Toast.LENGTH_SHORT).show();
+        bgExecutor.execute(() -> {
+            try {
+                List<ChessComClient.ImportedGame> games = ChessComClient.fetchRecentGames(user, 12);
+                uiHandler.post(() -> {
+                    if (games.isEmpty()) {
+                        Toast.makeText(this, "No games found for " + user, Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    String[] labels = new String[games.size()];
+                    for (int i = 0; i < games.size(); i++) labels[i] = games.get(i).summary();
+                    new AlertDialog.Builder(this).setTitle("Select Chess.com Game")
+                            .setItems(labels, (d, idx) -> loadPgnOrFen(games.get(idx).pgn))
+                            .show();
+                });
+            } catch (Exception e) {
+                uiHandler.post(() -> Toast.makeText(this, "Chess.com error: " + e.getMessage(), Toast.LENGTH_LONG).show());
+            }
+        });
     }
 
     private void fetchLichessUser(String user) {
@@ -1609,14 +1883,35 @@ public class MainActivity extends Activity {
         String txt = raw == null ? "" : raw.trim();
         if (txt.isEmpty()) return false;
         if (txt.contains("/") && !txt.contains("[") && game.loadFen(txt)) {
+            engine.setChess960(game.isChess960());
             playedUci.clear();
             forwardUci.clear();
             setAppMode(MODE_ANALYSIS, 0);
             triggerAnalysisIfActive();
             return true;
         }
+        List<String> multi = ChessGame.splitPgnGames(txt);
+        if (multi.size() > 1) {
+            String[] titles = new String[multi.size()];
+            for (int i = 0; i < multi.size(); i++) {
+                ChessGame tmp = new ChessGame();
+                tmp.loadPgn(multi.get(i));
+                titles[i] = "Game " + (i + 1) + ": " + tmp.getHeaderWhite() + " vs " + tmp.getHeaderBlack();
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle("Select PGN Game (" + multi.size() + ")")
+                    .setItems(titles, (d, idx) -> loadSinglePgn(multi.get(idx)))
+                    .show();
+            return true;
+        }
+        return loadSinglePgn(txt);
+    }
+
+    private boolean loadSinglePgn(String txt) {
         if (game.loadPgn(txt)) {
+            engine.setChess960(game.isChess960());
             playedUci.clear();
+            playedUci.addAll(game.getUciHistory());
             forwardUci.clear();
             setAppMode(MODE_ANALYSIS, 0);
             triggerAnalysisIfActive();
@@ -1686,14 +1981,22 @@ public class MainActivity extends Activity {
         String[] items = {
                 "App Theme: " + (darkMode ? "Dark" : "Light"),
                 "Board Theme: " + themeNames[boardTheme % themeNames.length],
+                "Custom Board Square Colors…",
                 "Piece Style: " + pieceNames[pieceStyle % pieceNames.length],
+                "Move Animation Speed: " + (animSpeedMs == 0 ? "OFF" : animSpeedMs + " ms"),
                 "Eval Bar Layout: " + (verticalEval ? "Vertical" : "Horizontal"),
                 "Max Depth: " + maxDepth,
+                "Thinking Time Limit: " + (moveTimeMs == 0 ? "Depth only" : (moveTimeMs / 1000.0) + "s"),
                 "Threads: " + threads,
                 "Hash Memory: " + hashMb + " MB",
+                "Active UCI Engine / Import Binary…",
+                "Sound Effects: " + (soundEnabled ? "ON" : "OFF"),
+                "Haptic Feedback: " + (hapticEnabled ? "ON" : "OFF"),
+                "Play Assistance (Hints): " + (assistHints ? "ON" : "OFF"),
                 "Coordinates: " + (showCoords ? "ON" : "OFF"),
                 "Best Move Arrows: " + (showArrow ? "ON" : "OFF"),
-                "Threat Indicators: " + (showThreats ? "ON" : "OFF")
+                "Threat Indicators: " + (showThreats ? "ON" : "OFF"),
+                "Backup & Restore Data…"
         };
         new AlertDialog.Builder(this)
                 .setTitle("Settings")
@@ -1711,53 +2014,537 @@ public class MainActivity extends Activity {
                             boardView.setTheme(boardTheme);
                             break;
                         case 2:
+                            showCustomBoardColorsDialog();
+                            return;
+                        case 3:
                             pieceStyle = (pieceStyle + 1) % 3;
                             prefs.edit().putInt(KEY_PIECE_STYLE, pieceStyle).apply();
                             boardView.setPieceStyle(pieceStyle);
                             break;
-                        case 3:
+                        case 4:
+                            animSpeedMs = nextInArray(new int[]{0, 80, 140, 240}, animSpeedMs);
+                            prefs.edit().putInt(KEY_ANIM_SPEED, animSpeedMs).apply();
+                            boardView.setAnimationSpeedMs(animSpeedMs);
+                            break;
+                        case 5:
                             verticalEval = !verticalEval;
                             prefs.edit().putBoolean(KEY_VERTICAL_EVAL, verticalEval).apply();
                             buildUi();
                             refreshAllUi();
                             break;
-                        case 4:
+                        case 6:
                             maxDepth = nextInArray(new int[]{8, 12, 16, 18, 20, 22, 25}, maxDepth);
                             prefs.edit().putInt(KEY_DEPTH, maxDepth).apply();
                             engine.setDepth(maxDepth);
                             triggerAnalysisIfActive();
                             break;
-                        case 5:
+                        case 7:
+                            moveTimeMs = nextInArray(new int[]{0, 500, 1500, 3000, 5000}, moveTimeMs);
+                            prefs.edit().putInt(KEY_MOVETIME, moveTimeMs).apply();
+                            engine.setMoveTimeMs(moveTimeMs);
+                            break;
+                        case 8:
                             threads = nextInArray(new int[]{1, 2, 4, 6}, threads);
                             prefs.edit().putInt(KEY_THREADS, threads).apply();
                             engine.setThreads(threads);
                             break;
-                        case 6:
+                        case 9:
                             hashMb = nextInArray(new int[]{16, 32, 64, 128, 256}, hashMb);
                             prefs.edit().putInt(KEY_HASH, hashMb).apply();
                             engine.setHash(hashMb);
                             break;
-                        case 7:
+                        case 10:
+                            showEngineSelectorDialog();
+                            return;
+                        case 11:
+                            soundEnabled = !soundEnabled;
+                            prefs.edit().putBoolean(KEY_SOUND, soundEnabled).apply();
+                            if (soundManager != null) soundManager.setSoundEnabled(soundEnabled);
+                            break;
+                        case 12:
+                            hapticEnabled = !hapticEnabled;
+                            prefs.edit().putBoolean(KEY_HAPTIC, hapticEnabled).apply();
+                            if (soundManager != null) soundManager.setHapticEnabled(hapticEnabled);
+                            break;
+                        case 13:
+                            assistHints = !assistHints;
+                            prefs.edit().putBoolean(KEY_ASSIST_HINTS, assistHints).apply();
+                            break;
+                        case 14:
                             showCoords = !showCoords;
                             prefs.edit().putBoolean(KEY_COORDS, showCoords).apply();
                             boardView.setShowCoords(showCoords);
                             break;
-                        case 8:
+                        case 15:
                             showArrow = !showArrow;
                             prefs.edit().putBoolean(KEY_ARROW, showArrow).apply();
                             boardView.setShowArrow(showArrow && showEngineLines);
                             updateCandidateArrows();
                             break;
-                        case 9:
+                        case 16:
                             showThreats = !showThreats;
                             prefs.edit().putBoolean(KEY_THREATS, showThreats).apply();
                             boardView.setShowThreats(showThreats);
                             break;
+                        case 17:
+                            showBackupRestoreDialog();
+                            return;
                     }
                     showSettingsDialog();
                 })
                 .setPositiveButton("Done", null)
                 .show();
+    }
+
+    // ==================== V2.2.0 FEATURE DIALOGS & HANDLERS ====================
+
+    private void showBlunderExplanationsDialog(GameAnalyzer.GameReport rep) {
+        List<GameAnalyzer.MoveReport> items = new ArrayList<>();
+        for (GameAnalyzer.MoveReport mr : rep.moves) {
+            if (mr.classification == GameAnalyzer.Classification.INACCURACY
+                    || mr.classification == GameAnalyzer.Classification.MISTAKE
+                    || mr.classification == GameAnalyzer.Classification.MISSED_WIN
+                    || mr.classification == GameAnalyzer.Classification.BLUNDER) {
+                items.add(mr);
+            }
+        }
+        if (items.isEmpty()) {
+            Toast.makeText(this, "No inaccuracies, mistakes, or blunders found!", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String[] labels = new String[items.size()];
+        for (int i = 0; i < items.size(); i++) {
+            GameAnalyzer.MoveReport m = items.get(i);
+            labels[i] = (m.whiteMove ? ((m.ply + 1) / 2 + ". ") : ((m.ply + 1) / 2 + "... "))
+                    + m.playedSan + " [" + m.classification.label + "] (-" + String.format(Locale.US, "%.2f", m.cpLoss / 100.0) + ")";
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Why Was This a Blunder?")
+                .setItems(labels, (d, idx) -> {
+                    GameAnalyzer.MoveReport m = items.get(idx);
+                    new AlertDialog.Builder(this)
+                            .setTitle(m.playedSan + " (" + m.classification.label + ")")
+                            .setMessage(m.explanation)
+                            .setPositiveButton("Jump to Position", (dd, w) -> {
+                                if (m.fenBefore != null && game.loadFen(m.fenBefore)) {
+                                    setAppMode(MODE_ANALYSIS, 0);
+                                    boardView.setBestMoveUci(m.bestUci);
+                                    refreshAllUi();
+                                    triggerAnalysisIfActive();
+                                }
+                            })
+                            .setNegativeButton("Back", (dd, w) -> showBlunderExplanationsDialog(rep))
+                            .show();
+                })
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private void startMistakeRetry(GameAnalyzer.GameReport rep) {
+        this.retryMistakes = rep.getMistakeRetryPositions();
+        if (this.retryMistakes.isEmpty()) {
+            Toast.makeText(this, "No mistakes to retry!", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        this.retryIdx = 0;
+        this.retryActive = true;
+        loadCurrentRetryPosition();
+    }
+
+    private void loadCurrentRetryPosition() {
+        if (retryMistakes == null || retryIdx >= retryMistakes.size()) {
+            retryActive = false;
+            Toast.makeText(this, "Mistake Retry complete!", Toast.LENGTH_LONG).show();
+            setAppMode(MODE_ANALYSIS, 0);
+            return;
+        }
+        GameAnalyzer.MoveReport m = retryMistakes.get(retryIdx);
+        if (m.fenBefore != null && game.loadFen(m.fenBefore)) {
+            playedUci.clear();
+            forwardUci.clear();
+            setAppMode(MODE_ANALYSIS, 0);
+            boardView.setFlipped(!m.whiteMove);
+            refreshAllUi();
+            Toast.makeText(this, "Retry " + (retryIdx + 1) + "/" + retryMistakes.size()
+                    + ": Find better than " + m.playedSan, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void handleMistakeRetryMove(ChessGame.Move move) {
+        GameAnalyzer.MoveReport m = retryMistakes.get(retryIdx);
+        String uci = move.toUci();
+        if (uci.equalsIgnoreCase(m.bestUci)) {
+            playMoveSound(false);
+            Toast.makeText(this, "Correct! " + m.bestSan + " was best.", Toast.LENGTH_SHORT).show();
+            retryIdx++;
+            loadCurrentRetryPosition();
+        } else {
+            if (soundManager != null) soundManager.play(SoundFeedbackManager.SoundType.ILLEGAL, boardView);
+            Toast.makeText(this, "Try again (engine preferred " + m.bestSan + ")", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void showMoveHint() {
+        StockfishEngine.AnalysisLine l = pvLines[0];
+        if (l != null && l.bestMoveUci != null) {
+            boardView.setBestMoveUci(l.bestMoveUci);
+            Toast.makeText(this, "Hint: " + game.uciToSan(l.bestMoveUci), Toast.LENGTH_SHORT).show();
+        } else {
+            triggerAnalysisIfActive();
+            Toast.makeText(this, "Calculating hint…", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void playMoveSound(boolean wasCapture) {
+        if (soundManager == null) return;
+        if (game.isCheckmate()) {
+            soundManager.play(SoundFeedbackManager.SoundType.CHECKMATE, boardView);
+        } else if (game.isKingInCheck(game.isWhiteTurn())) {
+            soundManager.play(SoundFeedbackManager.SoundType.CHECK, boardView);
+        } else if (wasCapture) {
+            soundManager.play(SoundFeedbackManager.SoundType.CAPTURE, boardView);
+        } else {
+            soundManager.play(SoundFeedbackManager.SoundType.MOVE, boardView);
+        }
+    }
+
+    private void showEditorMetadataDialog() {
+        String[] opts = {
+                "Toggle White O-O",
+                "Toggle White O-O-O",
+                "Toggle Black O-O",
+                "Toggle Black O-O-O",
+                "Clear En Passant Square",
+                "Reset Halfmove / Fullmove Counters"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("Position Rights & Counters")
+                .setItems(opts, (d, w) -> {
+                    String[] parts = game.getFen().split("\\s+");
+                    String castling = parts.length > 2 ? parts[2] : "-";
+                    boolean wk = castling.contains("K"), wq = castling.contains("Q");
+                    boolean bk = castling.contains("k"), bq = castling.contains("q");
+                    if (w == 0) wk = !wk;
+                    else if (w == 1) wq = !wq;
+                    else if (w == 2) bk = !bk;
+                    else if (w == 3) bq = !bq;
+                    else if (w == 4) game.setEnPassantSquare(-1, -1);
+                    else if (w == 5) game.setMoveCounters(0, 1);
+                    if (w <= 3) game.setCastlingRights(wk, wq, bk, bq);
+                    Toast.makeText(this, "FEN updated: " + game.getFen(), Toast.LENGTH_SHORT).show();
+                })
+                .show();
+    }
+
+    private void showSavePositionDialog() {
+        EditText inp = new EditText(this);
+        inp.setHint("Position name (e.g. Lucena Endgame)");
+        new AlertDialog.Builder(this)
+                .setTitle("Save FEN Position")
+                .setView(inp)
+                .setPositiveButton("Save", (d, w) -> {
+                    PositionLibrary.save(this, inp.getText().toString(), game.getFen());
+                    Toast.makeText(this, "Saved to Position Library", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showPositionLibraryDialog() {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setPadding(dp(16), dp(8), dp(16), 0);
+        EditText search = new EditText(this);
+        search.setHint("Search saved positions…");
+        wrap.addView(search);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(list);
+        wrap.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(300)));
+
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("Position Library (FEN)")
+                .setView(wrap)
+                .setPositiveButton("Save Current FEN", (d, w) -> showSavePositionDialog())
+                .setNegativeButton("Close", null)
+                .create();
+
+        Runnable populate = () -> {
+            list.removeAllViews();
+            List<PositionLibrary.SavedPosition> items = PositionLibrary.search(this, search.getText().toString());
+            if (items.isEmpty()) {
+                TextView empty = new TextView(this);
+                empty.setText("No saved positions yet.");
+                empty.setPadding(dp(4), dp(12), dp(4), dp(12));
+                list.addView(empty);
+                return;
+            }
+            for (PositionLibrary.SavedPosition p : items) {
+                TextView row = new TextView(this);
+                row.setText("📌 " + p.name + "\n" + p.fen);
+                row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                row.setPadding(dp(6), dp(8), dp(6), dp(8));
+                row.setOnClickListener(v -> {
+                    dlg.dismiss();
+                    loadPgnOrFen(p.fen);
+                });
+                row.setOnLongClickListener(v -> {
+                    PositionLibrary.delete(this, p.id);
+                    Toast.makeText(this, "Deleted " + p.name, Toast.LENGTH_SHORT).show();
+                    dlg.dismiss();
+                    showPositionLibraryDialog();
+                    return true;
+                });
+                list.addView(row);
+            }
+        };
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) { populate.run(); }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+        populate.run();
+        dlg.show();
+    }
+
+    private void showChess960Dialog() {
+        String[] opts = {"Random Chess960 Position", "Enter Chess960 ID (0–959)"};
+        new AlertDialog.Builder(this)
+                .setTitle("Chess960 (Fischer Random)")
+                .setItems(opts, (d, w) -> {
+                    if (w == 0) {
+                        int id = new Random().nextInt(960);
+                        game.startChess960(id);
+                        engine.setChess960(true);
+                        playedUci.clear();
+                        forwardUci.clear();
+                        setAppMode(MODE_ANALYSIS, 0);
+                        triggerAnalysisIfActive();
+                        Toast.makeText(this, "Started Chess960 #" + id, Toast.LENGTH_SHORT).show();
+                    } else {
+                        EditText inp = new EditText(this);
+                        inp.setInputType(InputType.TYPE_CLASS_NUMBER);
+                        inp.setHint("0 – 959 (518 = standard)");
+                        new AlertDialog.Builder(this)
+                                .setTitle("Chess960 Position ID")
+                                .setView(inp)
+                                .setPositiveButton("Start", (dd, ww) -> {
+                                    int id = 518;
+                                    try { id = Integer.parseInt(inp.getText().toString().trim()); } catch (Exception ignored) {}
+                                    id = Math.max(0, Math.min(959, id));
+                                    game.startChess960(id);
+                                    engine.setChess960(true);
+                                    playedUci.clear();
+                                    forwardUci.clear();
+                                    setAppMode(MODE_ANALYSIS, 0);
+                                    triggerAnalysisIfActive();
+                                    Toast.makeText(this, "Started Chess960 #" + id, Toast.LENGTH_SHORT).show();
+                                })
+                                .setNegativeButton("Cancel", null)
+                                .show();
+                    }
+                })
+                .show();
+    }
+
+    private void showEngineVsEngineDialog() {
+        String[] names = new String[BotManager.BOTS.size()];
+        for (int i = 0; i < BotManager.BOTS.size(); i++) {
+            BotManager.BotProfile b = BotManager.BOTS.get(i);
+            names[i] = b.name + " (" + b.elo + ")";
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Engine vs Engine: Select White")
+                .setItems(names, (d, wIdx) -> {
+                    eveWhiteBot = BotManager.BOTS.get(wIdx);
+                    new AlertDialog.Builder(this)
+                            .setTitle("Engine vs Engine: Select Black")
+                            .setItems(names, (dd, bIdx) -> {
+                                eveBlackBot = BotManager.BOTS.get(bIdx);
+                                game.reset();
+                                engine.setChess960(false);
+                                playedUci.clear();
+                                forwardUci.clear();
+                                eveRunning = true;
+                                evePaused = false;
+                                setAppMode(MODE_ANALYSIS, 0);
+                                Toast.makeText(this, eveWhiteBot.name + " vs " + eveBlackBot.name + " started!", Toast.LENGTH_SHORT).show();
+                                triggerEveNextMove();
+                            })
+                            .show();
+                })
+                .show();
+    }
+
+    private void triggerEveNextMove() {
+        if (!eveRunning || evePaused || game.isGameOver()) {
+            if (game.isGameOver() && eveRunning) {
+                eveRunning = false;
+                Toast.makeText(this, "EvE Match Over: " + game.getGameStatusText(), Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
+        BotManager.BotProfile sideBot = game.isWhiteTurn() ? eveWhiteBot : eveBlackBot;
+        engine.setSkillLevel(sideBot.skillLevel);
+        engine.setDepth(Math.min(12, Math.max(4, sideBot.searchDepth)));
+        engine.analyzeFen(game.getFen());
+    }
+
+    private void playBestMoveAndContinueEve(String bestMoveUci) {
+        if (game.makeUciMove(bestMoveUci)) {
+            playedUci.add(bestMoveUci);
+            forwardUci.clear();
+            playMoveSound(false);
+            refreshAllUi();
+            uiHandler.postDelayed(this::triggerEveNextMove, 350);
+        } else {
+            eveRunning = false;
+        }
+    }
+
+    private void showPhotoRecognitionDialog() {
+        String[] opts = {"Pick Screenshot / Photo from Gallery", "Capture Photo with Camera"};
+        new AlertDialog.Builder(this)
+                .setTitle("Photo / Camera Board Recognition")
+                .setItems(opts, (d, w) -> {
+                    if (w == 0) {
+                        Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+                        pick.setType("image/*");
+                        startActivityForResult(Intent.createChooser(pick, "Select Chessboard Image"), REQ_IMAGE_PICK);
+                    } else {
+                        if (checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                            requestPermissions(new String[]{android.Manifest.permission.CAMERA}, REQ_PERM_CAMERA);
+                            return;
+                        }
+                        Intent cam = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+                        if (cam.resolveActivity(getPackageManager()) != null) {
+                            startActivityForResult(cam, REQ_CAMERA);
+                        } else {
+                            Toast.makeText(this, "No camera app available", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                })
+                .show();
+    }
+
+    private void recognizeBitmapIntoEditor(Bitmap bmp, String sourceLabel) {
+        Toast.makeText(this, "Scanning " + sourceLabel + "…", Toast.LENGTH_SHORT).show();
+        bgExecutor.execute(() -> {
+            ScreenBoardDetector.DetectionResult det = ScreenBoardDetector.detectBoard(bmp, null);
+            String fen = null;
+            if (det != null && det.rect != null && det.rect.width() > 32 && det.rect.height() > 32) {
+                Bitmap cropped = Bitmap.createBitmap(bmp, det.rect.left, det.rect.top,
+                        det.rect.width(), det.rect.height());
+                PieceClassifier.Templates tmpl = PieceClassifier.learnFromCroppedBoard(cropped);
+                PieceClassifier.RecognitionResult rec = PieceClassifier.recognize(cropped, tmpl, true);
+                if (rec != null && rec.fen != null && !rec.fen.isEmpty()) {
+                    fen = rec.fen;
+                }
+            }
+            final String finalFen = fen;
+            uiHandler.post(() -> {
+                if (finalFen != null && game.loadFen(finalFen)) {
+                    playedUci.clear();
+                    forwardUci.clear();
+                    setAppMode(MODE_EDITOR, 5);
+                    Toast.makeText(this, sourceLabel + " loaded into Board Editor — verify & tap Analyze", Toast.LENGTH_LONG).show();
+                } else {
+                    Toast.makeText(this, "Could not reliably detect a chessboard in " + sourceLabel, Toast.LENGTH_LONG).show();
+                }
+            });
+        });
+    }
+
+    private void showHardwareBoardDialog() {
+        HardwareBoardManager hbm = new HardwareBoardManager(this);
+        HardwareBoardManager.Status st = hbm.inspectEnvironment();
+        StringBuilder sb = new StringBuilder(st.message);
+        if (!st.bondedDevices.isEmpty()) {
+            sb.append("\n\nPaired Devices:\n• ").append(TextUtils.join("\n• ", st.bondedDevices));
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("External Electronic Chessboard")
+                .setMessage(sb.toString())
+                .setPositiveButton("OK", null)
+                .show();
+    }
+
+    private void showCustomBoardColorsDialog() {
+        String[] presets = {"Reset to Theme Default", "Midnight Blue & Ice", "Rosewood & Cream", "Emerald & Ivory"};
+        int[][] colors = {
+                {0, 0},
+                {Color.parseColor("#D8E2EC"), Color.parseColor("#4A6B8A")},
+                {Color.parseColor("#F5E6D3"), Color.parseColor("#7D3C3C")},
+                {Color.parseColor("#EDF3EA"), Color.parseColor("#3B7A57")}
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("Custom Board Colors")
+                .setItems(presets, (d, w) -> {
+                    if (w == 0) boardView.setTheme(boardTheme);
+                    else boardView.setCustomColors(colors[w][0], colors[w][1]);
+                })
+                .show();
+    }
+
+    private void showEngineSelectorDialog() {
+        List<EngineManager.EngineProfile> engines = engineManager.getEngines();
+        String[] labels = new String[engines.size() + 1];
+        for (int i = 0; i < engines.size(); i++) {
+            EngineManager.EngineProfile p = engines.get(i);
+            labels[i] = p.name + (p.available ? " [Ready]" : " [Missing Binary]");
+        }
+        labels[engines.size()] = "+ Import Custom UCI Engine Binary…";
+        new AlertDialog.Builder(this)
+                .setTitle("Select UCI Engine")
+                .setItems(labels, (d, w) -> {
+                    if (w == engines.size()) {
+                        Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+                        pick.setType("*/*");
+                        startActivityForResult(Intent.createChooser(pick, "Select ARM64 UCI Engine Binary"), REQ_CUSTOM_ENGINE);
+                        return;
+                    }
+                    EngineManager.EngineProfile chosen = engines.get(w);
+                    if (!chosen.available) {
+                        Toast.makeText(this, "Engine binary not available on device", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    engineManager.setActiveEngine(chosen.id);
+                    engine.setCustomBinaryPath(chosen.binaryPath);
+                    engine.restart();
+                    Toast.makeText(this, "Switched to " + chosen.name, Toast.LENGTH_SHORT).show();
+                })
+                .show();
+    }
+
+    private void showBackupRestoreDialog() {
+        String[] opts = {"Export Backup JSON (Share / Copy)", "Restore Backup from JSON File"};
+        new AlertDialog.Builder(this)
+                .setTitle("Backup & Restore")
+                .setItems(opts, (d, w) -> {
+                    if (w == 0) {
+                        try {
+                            String json = BackupManager.createBackupJson(this);
+                            sharePgn(json);
+                        } catch (Exception e) {
+                            Toast.makeText(this, "Backup failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                        }
+                    } else {
+                        Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+                        pick.setType("application/json");
+                        startActivityForResult(Intent.createChooser(pick, "Select Backup JSON"), REQ_BACKUP_RESTORE);
+                    }
+                })
+                .show();
+    }
+
+    private static String readAllStream(InputStream is) throws Exception {
+        if (is == null) return "";
+        BufferedReader br = new BufferedReader(new InputStreamReader(is));
+        StringBuilder sb = new StringBuilder();
+        String line;
+        while ((line = br.readLine()) != null) sb.append(line).append('\n');
+        return sb.toString();
     }
 
     private static int nextInArray(int[] arr, int cur) {
@@ -1770,7 +2557,7 @@ public class MainActivity extends Activity {
     private void showAboutDialog() {
         new AlertDialog.Builder(this)
                 .setTitle("Chess Vision SF19 v" + versionName)
-                .setMessage("Complete Android Chess Analysis, Bots, Opening Explorer, Tactical Training, Game Reports, Lichess Import & Screen Vision.\n\nEngine: " + engineStatusText)
+                .setMessage("Complete Android Chess Analysis, Bots, Opening Explorer, Tactical Training, Game Reports, Chess960, EvE, Lichess/Chess.com Import & Screen/Photo Vision.\n\nEngine: " + engineStatusText)
                 .setPositiveButton("OK", null)
                 .show();
     }
@@ -1807,6 +2594,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         try { unregisterReceiver(fenReceiver); } catch (Exception ignored) {}
+        if (this.soundManager != null) this.soundManager.shutdown();
         if (this.engine != null) this.engine.destroy();
         this.bgExecutor.shutdownNow();
         super.onDestroy();

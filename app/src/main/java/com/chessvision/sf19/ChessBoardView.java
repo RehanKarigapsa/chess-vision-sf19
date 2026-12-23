@@ -1,5 +1,6 @@
 package com.chessvision.sf19;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -71,12 +72,21 @@ public class ChessBoardView extends View {
     private int annotationColor = ANNO_GREEN;
     private int theme = THEME_WOOD;
     private int pieceStyle = PIECE_CLASSIC;
+    private Integer customLightColor = null;
+    private Integer customDarkColor = null;
+    private int animSpeedMs = 140;
+    private boolean animActive = false;
+    private int animFr, animFc, animTr, animTc;
+    private char animPiece = '.';
+    private float animProgress = 1f;
+    private ValueAnimator moveAnimator;
 
     private int selRow = -1, selCol = -1;
     private List<ChessGame.Move> selMoves = null;
     private final List<String> candidateUcis = new ArrayList<>();
     private final List<UserArrow> userArrows = new ArrayList<>();
     private final List<UserSquare> userSquares = new ArrayList<>();
+    private final List<String> annoHistory = new ArrayList<>();
 
     // Drag-and-drop state
     private boolean dragging = false;
@@ -140,8 +150,41 @@ public class ChessBoardView extends View {
 
     public boolean isFlipped() { return flipped; }
 
-    public void setTheme(int theme) { this.theme = theme; invalidate(); }
+    public void setTheme(int theme) { this.theme = theme; this.customLightColor = null; this.customDarkColor = null; invalidate(); }
     public int getTheme() { return theme; }
+
+    public void setCustomColors(Integer lightColor, Integer darkColor) {
+        this.customLightColor = lightColor;
+        this.customDarkColor = darkColor;
+        invalidate();
+    }
+
+    public void setAnimationSpeedMs(int ms) {
+        this.animSpeedMs = Math.max(0, Math.min(500, ms));
+    }
+
+    public void animateMove(int fr, int fc, int tr, int tc, char piece) {
+        if (animSpeedMs <= 0 || piece == '.') {
+            invalidate();
+            return;
+        }
+        if (moveAnimator != null) moveAnimator.cancel();
+        this.animFr = fr;
+        this.animFc = fc;
+        this.animTr = tr;
+        this.animTc = tc;
+        this.animPiece = piece;
+        this.animActive = true;
+        this.animProgress = 0f;
+        moveAnimator = ValueAnimator.ofFloat(0f, 1f);
+        moveAnimator.setDuration(animSpeedMs);
+        moveAnimator.addUpdateListener(a -> {
+            animProgress = (float) a.getAnimatedValue();
+            if (animProgress >= 1f) animActive = false;
+            invalidate();
+        });
+        moveAnimator.start();
+    }
 
     public void setPieceStyle(int style) { this.pieceStyle = style; invalidate(); }
     public int getPieceStyle() { return pieceStyle; }
@@ -167,9 +210,21 @@ public class ChessBoardView extends View {
 
     public void setAnnotationColor(int color) { this.annotationColor = color; }
 
+    public void undoAnnotation() {
+        if (annoHistory.isEmpty()) return;
+        String last = annoHistory.remove(annoHistory.size() - 1);
+        if ("A".equals(last) && !userArrows.isEmpty()) {
+            userArrows.remove(userArrows.size() - 1);
+        } else if ("S".equals(last) && !userSquares.isEmpty()) {
+            userSquares.remove(userSquares.size() - 1);
+        }
+        invalidate();
+    }
+
     public void clearAnnotations() {
         this.userArrows.clear();
         this.userSquares.clear();
+        this.annoHistory.clear();
         invalidate();
     }
 
@@ -245,6 +300,11 @@ public class ChessBoardView extends View {
                 break;
         }
 
+        if (customLightColor != null && customDarkColor != null) {
+            lightColor = customLightColor;
+            darkColor = customDarkColor;
+        }
+
         ChessGame.Move lastMove = game != null ? game.getLastMove() : null;
         boolean inCheck = game != null && game.isKingInCheck(game.isWhiteTurn());
         char checkKing = game != null ? (game.isWhiteTurn() ? 'K' : 'k') : '\0';
@@ -306,7 +366,7 @@ public class ChessBoardView extends View {
             }
         }
 
-        // 2. Pieces (skipping dragged source square)
+        // 2. Pieces (skipping dragged source square or animating target square)
         if (game != null) {
             float textSize = pieceStyle == PIECE_NEO ? sq * 0.82f : sq * 0.76f;
             pieceFillPaint.setTextSize(textSize);
@@ -320,10 +380,21 @@ public class ChessBoardView extends View {
                     int r = flipped ? 7 - vr : vr;
                     int c = flipped ? 7 - vc : vc;
                     if (dragging && r == dragStartRow && c == dragStartCol) continue;
+                    if (animActive && r == animTr && c == animTc) continue;
                     char p = game.getPiece(r, c);
                     if (p == '.') continue;
                     drawPieceAt(canvas, p, vc * sq + sq * 0.5f, vr * sq + sq * 0.5f + yOff);
                 }
+            }
+
+            if (animActive && animPiece != '.') {
+                int fvr = flipped ? 7 - animFr : animFr;
+                int fvc = flipped ? 7 - animFc : animFc;
+                int tvr = flipped ? 7 - animTr : animTr;
+                int tvc = flipped ? 7 - animTc : animTc;
+                float cx = (fvc + (tvc - fvc) * animProgress) * sq + sq * 0.5f;
+                float cy = (fvr + (tvr - fvr) * animProgress) * sq + sq * 0.5f + yOff;
+                drawPieceAt(canvas, animPiece, cx, cy);
             }
         }
 
@@ -587,6 +658,7 @@ public class ChessBoardView extends View {
             }
         }
         userSquares.add(new UserSquare(r, c, color));
+        annoHistory.add("S");
         invalidate();
     }
 
@@ -601,6 +673,7 @@ public class ChessBoardView extends View {
             }
         }
         userArrows.add(new UserArrow(fr, fc, tr, tc, color));
+        annoHistory.add("A");
         invalidate();
     }
 }
