@@ -176,7 +176,7 @@ public class MainActivity extends Activity {
 
     private char editorSelectedPiece = 'P';
     private String engineStatusText = "Starting Stockfish 19…";
-    private String versionName = "2.6.0";
+    private String versionName = "2.7.0";
 
     // UI Views
     private FrameLayout rootFrame;
@@ -3372,6 +3372,11 @@ public class MainActivity extends Activity {
                 .putInt(KEY_DEEP_LINES, this.deepEngineLines)
                 .putBoolean(KEY_SMART_ANALYSIS, this.smartAnalysis)
                 .apply();
+        this.lastReport = null;
+        for (int i = 0; i < 3; i++) this.pvLines[i] = null;
+        if (this.analysisRunning && this.engine != null) {
+            triggerAnalysisIfActive();
+        }
     }
 
     private static String formatSecondsValue(int ms) {
@@ -3875,6 +3880,15 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "No moves to analyze.", Toast.LENGTH_SHORT).show();
             return;
         }
+        this.quickUseTime = this.prefs.getBoolean(KEY_QUICK_USE_TIME, this.quickUseTime);
+        this.quickDepth = Math.max(1, Math.min(30, this.prefs.getInt(KEY_QUICK_DEPTH, this.quickDepth)));
+        this.quickTimeMs = Math.max(50, this.prefs.getInt(KEY_QUICK_TIME_MS, this.quickTimeMs));
+        this.deepUseTime = this.prefs.getBoolean(KEY_DEEP_USE_TIME, this.deepUseTime);
+        this.deepDepth = Math.max(1, Math.min(30, this.prefs.getInt(KEY_DEEP_DEPTH, this.deepDepth)));
+        this.deepTimeMs = Math.max(50, this.prefs.getInt(KEY_DEEP_TIME_MS, this.deepTimeMs));
+        this.deepEngineLines = Math.max(1, Math.min(5, this.prefs.getInt(KEY_DEEP_LINES, this.deepEngineLines)));
+        this.smartAnalysis = this.prefs.getBoolean(KEY_SMART_ANALYSIS, false);
+
         final List<String> movesCopy = new ArrayList<>(this.playedUci);
         final boolean useTime = isDeep ? deepUseTime : quickUseTime;
         final int targetDepth = isDeep ? deepDepth : quickDepth;
@@ -3889,7 +3903,7 @@ public class MainActivity extends Activity {
         this.reviewProgressPct = 0;
 
         this.reviewBannerText = useTime
-                ? String.format(Locale.US, "Game is being analyzed by time: %.1fs/move, %d engine lines", targetTimeMs / 1000.0, linesCount)
+                ? String.format(Locale.US, "Game is being analyzed by time: %s/move, %d engine lines", formatSecondsValue(targetTimeMs), linesCount)
                 : String.format(Locale.US, "Game is being analyzed by depth: %d depth/move, %d engine lines", targetDepth, linesCount);
         if (this.reviewBanner != null && this.reviewBannerTextView != null) {
             this.reviewBannerTextView.setText(this.reviewBannerText);
@@ -4546,15 +4560,16 @@ public class MainActivity extends Activity {
                     refreshAllUi();
                     break;
                 case 5:
-                    maxDepth = nextInArray(new int[]{8, 12, 16, 18, 20, 22, 25}, maxDepth);
+                    maxDepth = nextInArray(new int[]{8, 12, 16, 18, 20, 22, 25, 30}, maxDepth);
                     prefs.edit().putInt(KEY_DEPTH, maxDepth).apply();
                     engine.setDepth(maxDepth);
                     triggerAnalysisIfActive();
                     break;
                 case 6:
-                    moveTimeMs = nextInArray(new int[]{0, 500, 1500, 3000, 5000}, moveTimeMs);
+                    moveTimeMs = nextInArray(new int[]{0, 500, 1000, 1500, 3000, 5000}, moveTimeMs);
                     prefs.edit().putInt(KEY_MOVETIME, moveTimeMs).apply();
                     engine.setMoveTimeMs(moveTimeMs);
+                    triggerAnalysisIfActive();
                     break;
                 case 7:
                     threads = nextInArray(new int[]{1, 2, 4, 6}, threads);
