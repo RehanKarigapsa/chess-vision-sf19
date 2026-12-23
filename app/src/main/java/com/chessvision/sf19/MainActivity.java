@@ -167,7 +167,7 @@ public class MainActivity extends Activity {
 
     private char editorSelectedPiece = 'P';
     private String engineStatusText = "Starting Stockfish 19…";
-    private String versionName = "2.4.2";
+    private String versionName = "2.4.3";
 
     // UI Views
     private FrameLayout rootFrame;
@@ -1786,73 +1786,323 @@ public class MainActivity extends Activity {
     // ==================== OPENING EXPLORER ====================
 
     private void showOpeningsDialog() {
-        LinearLayout wrap = new LinearLayout(this);
-        wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setPadding(dp(16), dp(8), dp(16), 0);
+        final int accentBlue = M3Expressive.primary();
+        final android.app.Dialog dlg = new android.app.Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar);
 
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(M3Expressive.surfaceBase());
+
+        // Top Bar: Title + Search toggle + Close
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(dp(18), dp(12), dp(14), dp(8));
+
+        TextView titleTv = new TextView(this);
+        titleTv.setText("Openings / Traps");
+        titleTv.setTextColor(M3Expressive.onSurface());
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        titleTv.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        topBar.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView searchIcon = makeCircleIconBtn("🔍", M3Expressive.surfaceHigh(), accentBlue);
+        LinearLayout.LayoutParams silp = new LinearLayout.LayoutParams(dp(36), dp(36));
+        silp.rightMargin = dp(8);
+        topBar.addView(searchIcon, silp);
+
+        TextView closeBtn = makeCircleIconBtn("✕", M3Expressive.surfaceHigh(), M3Expressive.onSurface());
+        topBar.addView(closeBtn, new LinearLayout.LayoutParams(dp(36), dp(36)));
+        root.addView(topBar);
+
+        // Search input
         EditText search = new EditText(this);
-        search.setHint("Search ECO, name, moves, or FEN (offline)");
-        wrap.addView(search);
+        search.setHint("Search ECO, opening name, or moves…");
+        search.setHintTextColor(M3Expressive.onSurfaceVariant());
+        search.setTextColor(M3Expressive.onSurface());
+        search.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        search.setSingleLine(true);
+        search.setPadding(dp(14), dp(10), dp(14), dp(10));
+        search.setBackground(M3Expressive.roundedSurfaceWithStroke(
+                this, M3Expressive.surfaceLow(), M3Expressive.outlineVariant(), 1f, 16f));
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.leftMargin = dp(16);
+        slp.rightMargin = dp(16);
+        slp.bottomMargin = dp(8);
+        root.addView(search, slp);
+
+        // 3 Tabs: OPENINGS | TRAPS | EXPLORER
+        LinearLayout tabsRow = new LinearLayout(this);
+        tabsRow.setOrientation(LinearLayout.HORIZONTAL);
+        tabsRow.setPadding(dp(16), 0, dp(16), 0);
+        String[] tabNames = {"OPENINGS", "TRAPS", "EXPLORER"};
+        final TextView[] tabViews = new TextView[3];
+        final View[] tabLines = new View[3];
+        for (int i = 0; i < 3; i++) {
+            LinearLayout tabCol = new LinearLayout(this);
+            tabCol.setOrientation(LinearLayout.VERTICAL);
+            tabCol.setGravity(Gravity.CENTER);
+            TextView tv = new TextView(this);
+            tv.setText(tabNames[i]);
+            tv.setGravity(Gravity.CENTER);
+            tv.setSingleLine(true);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            tv.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+            tv.setPadding(0, dp(10), 0, dp(8));
+            View line = new View(this);
+            tabCol.addView(tv);
+            tabCol.addView(line, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2.5f)));
+            tabsRow.addView(tabCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            tabViews[i] = tv;
+            tabLines[i] = line;
+        }
+        root.addView(tabsRow);
+
+        // All / White / Black filter pill row
+        LinearLayout filterWrap = new LinearLayout(this);
+        filterWrap.setOrientation(LinearLayout.HORIZONTAL);
+        filterWrap.setPadding(dp(4), dp(4), dp(4), dp(4));
+        filterWrap.setBackground(M3Expressive.roundedSurfaceWithStroke(
+                this, M3Expressive.surfaceLow(), M3Expressive.outlineVariant(), 1f, 22f));
+        LinearLayout.LayoutParams fwLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
+        fwLp.leftMargin = dp(16);
+        fwLp.rightMargin = dp(16);
+        fwLp.topMargin = dp(8);
+        fwLp.bottomMargin = dp(8);
+        String[] filterNames = {"All", "White", "Black"};
+        final TextView[] filterViews = new TextView[3];
+        for (int i = 0; i < 3; i++) {
+            TextView fv = new TextView(this);
+            fv.setText(filterNames[i]);
+            fv.setGravity(Gravity.CENTER);
+            fv.setSingleLine(true);
+            fv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            fv.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+            filterWrap.addView(fv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+            filterViews[i] = fv;
+        }
+        root.addView(filterWrap, fwLp);
 
         ScrollView sc = new ScrollView(this);
         LinearLayout listCol = new LinearLayout(this);
         listCol.setOrientation(LinearLayout.VERTICAL);
+        listCol.setPadding(dp(16), dp(4), dp(16), dp(16));
         sc.addView(listCol);
-        wrap.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(340)));
+        root.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        AlertDialog dlg = new AlertDialog.Builder(this)
-                .setTitle("Opening Explorer (Offline DB)")
-                .setView(wrap)
-                .setPositiveButton("Trap Trainer", (d, w) -> showTrapTrainerDialog())
-                .setNeutralButton("Match Current FEN", (d, w) -> {
-                    ChessDataRepository.OpeningRecord match = dataRepo.lookupOpeningByFen(game.getFen());
-                    if (match != null) {
-                        Toast.makeText(this, match.eco + " · " + match.name, Toast.LENGTH_LONG).show();
-                    } else {
-                        Toast.makeText(this, OpeningsBook.identify(playedUci), Toast.LENGTH_SHORT).show();
-                    }
-                })
-                .setNegativeButton("Close", null)
-                .create();
+        final int[] activeTab = {0};     // 0=Openings, 1=Traps, 2=Explorer
+        final int[] activeFilter = {0};  // 0=All, 1=White, 2=Black
 
         Runnable populate = () -> {
-            listCol.removeAllViews();
-            List<ChessDataRepository.OpeningRecord> recs = dataRepo.searchOpenings(search.getText().toString(), 80);
-            if (recs.isEmpty()) {
-                TextView empty = new TextView(this);
-                empty.setText("No matching openings in offline database.");
-                empty.setPadding(dp(8), dp(12), dp(8), dp(12));
-                listCol.addView(empty);
-                return;
+            for (int i = 0; i < 3; i++) {
+                boolean tSel = (i == activeTab[0]);
+                tabViews[i].setTextColor(tSel ? accentBlue : M3Expressive.onSurfaceVariant());
+                tabLines[i].setBackgroundColor(tSel ? accentBlue : Color.TRANSPARENT);
+
+                boolean fSel = (i == activeFilter[0]);
+                filterViews[i].setBackground(fSel ? M3Expressive.roundedSurface(this, accentBlue, 18f) : null);
+                filterViews[i].setTextColor(fSel ? Color.WHITE : M3Expressive.onSurfaceVariant());
             }
-            for (ChessDataRepository.OpeningRecord e : recs) {
-                TextView row = new TextView(this);
-                row.setText(e.eco + " · " + e.name + "\n" + e.pgn + "\nFEN: " + e.fen);
-                row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-                row.setPadding(dp(8), dp(10), dp(8), dp(10));
-                row.setOnClickListener(v -> {
-                    game.reset();
-                    playedUci.clear();
-                    forwardUci.clear();
-                    if (!e.uci.isEmpty()) {
-                        for (String u : e.uci.split("\\s+")) {
-                            if (game.makeUciMove(u)) playedUci.add(u);
-                        }
-                    }
+            filterWrap.setVisibility(activeTab[0] == 2 ? View.GONE : View.VISIBLE);
+            listCol.removeAllViews();
+            String q = search.getText().toString().trim().toLowerCase(Locale.US);
+
+            if (activeTab[0] == 0) {
+                List<ChessDataRepository.OpeningRecord> recs = dataRepo.searchOpenings(q, 120);
+                int shown = 0;
+                for (ChessDataRepository.OpeningRecord e : recs) {
+                    int plies = e.uci.isEmpty() ? 0 : e.uci.split("\\s+").length;
+                    boolean isBlackLine = (plies % 2 == 0) && plies > 0;
+                    if (activeFilter[0] == 1 && isBlackLine) continue;
+                    if (activeFilter[0] == 2 && !isBlackLine) continue;
+
+                    listCol.addView(buildCleanOpeningRow(
+                            isBlackLine ? 'p' : 'P',
+                            e.eco + ": " + e.name,
+                            e.pgn,
+                            v -> {
+                                game.reset();
+                                playedUci.clear();
+                                forwardUci.clear();
+                                if (!e.uci.isEmpty()) {
+                                    for (String u : e.uci.split("\\s+")) {
+                                        if (game.makeUciMove(u)) playedUci.add(u);
+                                    }
+                                }
+                                dlg.dismiss();
+                                setAppMode(MODE_ANALYSIS, 0);
+                                triggerAnalysisIfActive();
+                            }));
+                    shown++;
+                }
+                if (shown == 0) {
+                    TextView empty = new TextView(this);
+                    empty.setText("No matching openings.");
+                    empty.setTextColor(M3Expressive.onSurfaceVariant());
+                    empty.setPadding(dp(8), dp(16), dp(8), dp(16));
+                    listCol.addView(empty);
+                }
+            } else if (activeTab[0] == 1) {
+                List<ChessDataRepository.TrapRecord> traps = dataRepo.getAllTraps();
+                int shown = 0;
+                for (ChessDataRepository.TrapRecord t : traps) {
+                    if (!q.isEmpty() && !t.name.toLowerCase(Locale.US).contains(q)
+                            && !t.eco.toLowerCase(Locale.US).contains(q)
+                            && !t.movesSan.toLowerCase(Locale.US).contains(q)) continue;
+                    boolean isBlackTrap = "Black".equalsIgnoreCase(t.sideToMove);
+                    if (activeFilter[0] == 1 && isBlackTrap) continue;
+                    if (activeFilter[0] == 2 && !isBlackTrap) continue;
+
+                    String tag = t.isForcedMate ? "Checkmate Pattern" : "Trap Setup";
+                    listCol.addView(buildCleanOpeningRow(
+                            isBlackTrap ? 'n' : 'N',
+                            t.eco + ": " + t.name + " · " + tag,
+                            t.movesSan,
+                            v -> {
+                                dlg.dismiss();
+                                game.reset();
+                                playedUci.clear();
+                                forwardUci.clear();
+                                for (String u : t.movesUci.split("\\s+")) {
+                                    if (!u.isEmpty() && game.makeUciMove(u)) playedUci.add(u);
+                                }
+                                setAppMode(MODE_ANALYSIS, 0);
+                                triggerAnalysisIfActive();
+                                Toast.makeText(this, t.note, Toast.LENGTH_LONG).show();
+                            }));
+                    shown++;
+                }
+                if (shown == 0) {
+                    TextView empty = new TextView(this);
+                    empty.setText("No matching traps.");
+                    empty.setTextColor(M3Expressive.onSurfaceVariant());
+                    empty.setPadding(dp(8), dp(16), dp(8), dp(16));
+                    listCol.addView(empty);
+                }
+            } else {
+                // Explorer tab: current position match + continuations + Save Custom Line
+                ChessDataRepository.OpeningRecord match = dataRepo.lookupOpeningByFen(game.getFen());
+                String curTitle = match != null ? (match.eco + ": " + match.name) : OpeningsBook.identify(playedUci);
+                LinearLayout curCard = new LinearLayout(this);
+                curCard.setOrientation(LinearLayout.VERTICAL);
+                curCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+                curCard.setBackground(M3Expressive.roundedSurfaceWithStroke(
+                        this, M3Expressive.surfaceContainer(), accentBlue, 1f, 18f));
+                TextView ct = new TextView(this);
+                ct.setText("Current Position");
+                ct.setTextColor(accentBlue);
+                ct.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                ct.setTypeface(Typeface.DEFAULT_BOLD);
+                curCard.addView(ct);
+                TextView cn = new TextView(this);
+                cn.setText(curTitle);
+                cn.setTextColor(M3Expressive.onSurface());
+                cn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                cn.setTypeface(Typeface.DEFAULT_BOLD);
+                cn.setPadding(0, dp(4), 0, dp(8));
+                curCard.addView(cn);
+                TextView saveLineBtn = makeSmallPill("Save Current Line to Book", accentBlue, Color.WHITE, v -> {
                     dlg.dismiss();
-                    setAppMode(MODE_ANALYSIS, 0);
-                    triggerAnalysisIfActive();
+                    showSaveCustomOpeningDialog();
                 });
-                listCol.addView(row);
+                saveLineBtn.setLayoutParams(new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                curCard.addView(saveLineBtn);
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                clp.bottomMargin = dp(12);
+                listCol.addView(curCard, clp);
+
+                List<String> conts = OpeningsBook.getContinuations(playedUci, prefs);
+                for (String uci : conts) {
+                    String san = game.uciToSan(uci);
+                    listCol.addView(buildCleanOpeningRow(
+                            game.isWhiteTurn() ? 'P' : 'p',
+                            san,
+                            "Popular book continuation",
+                            v -> {
+                                if (game.makeUciMove(uci)) {
+                                    playedUci.add(uci);
+                                    forwardUci.clear();
+                                    dlg.dismiss();
+                                    setAppMode(MODE_ANALYSIS, 0);
+                                    triggerAnalysisIfActive();
+                                }
+                            }));
+                }
             }
         };
-        populate.run();
+
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            tabViews[i].setOnClickListener(v -> { activeTab[0] = idx; populate.run(); });
+            filterViews[i].setOnClickListener(v -> { activeFilter[0] = idx; populate.run(); });
+        }
+        searchIcon.setOnClickListener(v -> {
+            search.setVisibility(search.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+            if (search.getVisibility() == View.VISIBLE) search.requestFocus();
+        });
+        closeBtn.setOnClickListener(v -> dlg.dismiss());
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) { populate.run(); }
             @Override public void afterTextChanged(Editable s) {}
         });
+
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                    insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+            return insets;
+        });
+
+        dlg.setContentView(root);
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            dlg.getWindow().setStatusBarColor(M3Expressive.surfaceBase());
+            dlg.getWindow().setNavigationBarColor(M3Expressive.surfaceBase());
+        }
+        populate.run();
         dlg.show();
+    }
+
+    private LinearLayout buildCleanOpeningRow(char pieceChar, String title, String moves, View.OnClickListener onClick) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(12), dp(10), dp(12), dp(10));
+        row.setBackground(M3Expressive.rippleSurface(this, M3Expressive.surfaceLow(),
+                Color.argb(40, 255, 255, 255), 14f));
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.bottomMargin = dp(6);
+        row.setLayoutParams(rlp);
+        row.setOnClickListener(onClick);
+
+        PieceIconView icon = new PieceIconView(this, pieceChar);
+        icon.setPieceStyle(this.pieceStyle);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(34), dp(34));
+        ilp.rightMargin = dp(12);
+        row.addView(icon, ilp);
+
+        LinearLayout textCol = new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        TextView tvTitle = new TextView(this);
+        tvTitle.setText(title);
+        tvTitle.setTextColor(M3Expressive.onSurface());
+        tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        tvTitle.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        textCol.addView(tvTitle);
+
+        TextView tvMoves = new TextView(this);
+        tvMoves.setText(moves);
+        tvMoves.setTextColor(M3Expressive.onSurfaceVariant());
+        tvMoves.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        textCol.addView(tvMoves);
+
+        row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        return row;
     }
 
     private void showTrapTrainerDialog() {
