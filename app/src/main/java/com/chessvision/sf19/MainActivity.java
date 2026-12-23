@@ -182,7 +182,7 @@ public class MainActivity extends Activity {
 
     private char editorSelectedPiece = 'P';
     private String engineStatusText = "Starting Stockfish 19…";
-    private String versionName = "2.9.2";
+    private String versionName = "3.0.0";
 
     // UI Views
     private FrameLayout rootFrame;
@@ -1478,6 +1478,37 @@ public class MainActivity extends Activity {
             setDrawerOpen(false);
             showOpeningsDialog();
         }));
+        list.addView(makeDrawerItem(6, "📒", "Offline Studies", v -> {
+            setDrawerOpen(false);
+            LichessOfflineTools.showStudiesDialog(this, prefs, game.getFen(),
+                    game.toPgn("Offline Study", "White", "Black"),
+                    new LichessOfflineTools.StudyCallback() {
+                        @Override
+                        public void onLoadChapter(String title, String fen, String pgn) {
+                            if (pgn != null && !pgn.trim().isEmpty()) {
+                                loadPgnOrFen(pgn);
+                            } else if (fen != null && !fen.trim().isEmpty()) {
+                                loadPgnOrFen(fen);
+                            }
+                            setAppMode(MODE_ANALYSIS, 0);
+                            refreshAllUi();
+                            triggerAnalysisIfActive();
+                            Toast.makeText(MainActivity.this, "Loaded: " + title, Toast.LENGTH_SHORT).show();
+                        }
+                        @Override
+                        public void onSharePgn(String pgn) {
+                            sharePgn(pgn);
+                        }
+                    });
+        }));
+        list.addView(makeDrawerItem(7, "🧭", "Coordinates Trainer", v -> {
+            setDrawerOpen(false);
+            LichessOfflineTools.showCoordinatesTrainer(this, prefs);
+        }));
+        list.addView(makeDrawerItem(8, "⏱", "Chess Clock (OTB)", v -> {
+            setDrawerOpen(false);
+            LichessOfflineTools.showClockDialog(this);
+        }));
 
         View div = new View(this);
         div.setBackgroundColor(M3Expressive.outlineVariant());
@@ -1487,11 +1518,11 @@ public class MainActivity extends Activity {
         divLp.bottomMargin = dp(8);
         list.addView(div, divLp);
 
-        list.addView(makeDrawerItem(6, "⚙", "Settings", v -> {
+        list.addView(makeDrawerItem(9, "⚙", "Settings", v -> {
             setDrawerOpen(false);
             showSettingsDialog();
         }));
-        list.addView(makeDrawerItem(7, "ℹ", "About", v -> {
+        list.addView(makeDrawerItem(10, "ℹ", "About", v -> {
             setDrawerOpen(false);
             showAboutDialog();
         }));
@@ -2903,7 +2934,7 @@ public class MainActivity extends Activity {
         header.addView(closeBtn);
         card.addView(header);
 
-        // 2. Segmented Pill Toggle: PGN | Lichess Games
+        // 2. Segmented Pill Toggle: PGN | FEN / Position
         LinearLayout segWrap = new LinearLayout(this);
         segWrap.setOrientation(LinearLayout.HORIZONTAL);
         segWrap.setPadding(dp(4), dp(4), dp(4), dp(4));
@@ -2920,7 +2951,7 @@ public class MainActivity extends Activity {
         tabPgn.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
 
         TextView tabLichess = new TextView(this);
-        tabLichess.setText("Lichess Games");
+        tabLichess.setText("FEN / Study");
         tabLichess.setGravity(Gravity.CENTER);
         tabLichess.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         tabLichess.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
@@ -2988,13 +3019,13 @@ public class MainActivity extends Activity {
 
         card.addView(pgnPanel);
 
-        // 3B. Lichess Games Tab Container
+        // 3B. Offline FEN / Study Tab Container
         LinearLayout lichessPanel = new LinearLayout(this);
         lichessPanel.setOrientation(LinearLayout.VERTICAL);
         lichessPanel.setVisibility(View.GONE);
 
         EditText lichessUserInp = new EditText(this);
-        lichessUserInp.setHint("Enter Lichess username...");
+        lichessUserInp.setHint("Paste FEN or UCI moves (100% offline)...");
         lichessUserInp.setHintTextColor(M3Expressive.onSurfaceVariant());
         lichessUserInp.setTextColor(M3Expressive.onSurface());
         lichessUserInp.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
@@ -3004,15 +3035,13 @@ public class MainActivity extends Activity {
         inpBg.setCornerRadius(dp(16));
         inpBg.setStroke(dp(1), M3Expressive.outlineVariant());
         lichessUserInp.setBackground(inpBg);
-        List<String> savedLichess = ChessComClient.getSavedUsernames(this, false);
-        if (!savedLichess.isEmpty()) lichessUserInp.setText(savedLichess.get(0));
         LinearLayout.LayoutParams luLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         luLp.bottomMargin = dp(12);
         lichessPanel.addView(lichessUserInp, luLp);
 
         TextView fetchLichessBtn = new TextView(this);
-        fetchLichessBtn.setText("Fetch Lichess Games");
+        fetchLichessBtn.setText("Load Position Offline");
         fetchLichessBtn.setTextColor(onAccentBlue);
         fetchLichessBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         fetchLichessBtn.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
@@ -3060,16 +3089,16 @@ public class MainActivity extends Activity {
         recLp.bottomMargin = dp(14);
         card.addView(recentBtn, recLp);
 
-        // 5. Footer: Load game from Chess.com or Lichess app
+        // 5. Footer: 100% Offline mode + quick link to Offline Studies
         LinearLayout footer = new LinearLayout(this);
         footer.setOrientation(LinearLayout.HORIZONTAL);
         footer.setGravity(Gravity.CENTER);
         TextView f1 = new TextView(this);
-        f1.setText("Load game from ");
+        f1.setText("100% Offline · Open ");
         f1.setTextColor(M3Expressive.onSurfaceVariant());
         f1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         TextView fChessCom = new TextView(this);
-        fChessCom.setText("Chess.com");
+        fChessCom.setText("Offline Studies");
         fChessCom.setTextColor(accentBlue);
         fChessCom.setTypeface(Typeface.DEFAULT_BOLD);
         fChessCom.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
@@ -3078,12 +3107,12 @@ public class MainActivity extends Activity {
         f2.setTextColor(M3Expressive.onSurfaceVariant());
         f2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         TextView fLichess = new TextView(this);
-        fLichess.setText("Lichess");
+        fLichess.setText("FEN / Position");
         fLichess.setTextColor(accentBlue);
         fLichess.setTypeface(Typeface.DEFAULT_BOLD);
         fLichess.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         TextView f3 = new TextView(this);
-        f3.setText(" app");
+        f3.setText("");
         f3.setTextColor(M3Expressive.onSurfaceVariant());
         f3.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         footer.addView(f1);
@@ -3155,14 +3184,17 @@ public class MainActivity extends Activity {
         });
 
         fetchLichessBtn.setOnClickListener(v -> {
-            String user = lichessUserInp.getText().toString().trim();
-            if (user.isEmpty()) {
-                Toast.makeText(this, "Enter a Lichess username", Toast.LENGTH_SHORT).show();
+            String raw = lichessUserInp.getText().toString().trim();
+            if (raw.isEmpty()) {
+                Toast.makeText(this, "Paste a FEN or UCI moves first", Toast.LENGTH_SHORT).show();
                 return;
             }
-            ChessComClient.saveUsername(this, false, user);
-            dlg.dismiss();
-            fetchLichessUser(user);
+            if (loadPgnOrFen(raw)) {
+                dlg.dismiss();
+                setAppMode(MODE_ANALYSIS, 0);
+                refreshAllUi();
+                triggerAnalysisIfActive();
+            }
         });
 
         recentBtn.setOnClickListener(v -> {
@@ -3172,7 +3204,26 @@ public class MainActivity extends Activity {
 
         fChessCom.setOnClickListener(v -> {
             dlg.dismiss();
-            promptSavedUsername(true, this::fetchChessComUser);
+            LichessOfflineTools.showStudiesDialog(this, prefs, game.getFen(),
+                    game.toPgn("Offline Study", "White", "Black"),
+                    new LichessOfflineTools.StudyCallback() {
+                        @Override
+                        public void onLoadChapter(String title, String fen, String pgn) {
+                            if (pgn != null && !pgn.trim().isEmpty()) {
+                                loadPgnOrFen(pgn);
+                            } else if (fen != null && !fen.trim().isEmpty()) {
+                                loadPgnOrFen(fen);
+                            }
+                            setAppMode(MODE_ANALYSIS, 0);
+                            refreshAllUi();
+                            triggerAnalysisIfActive();
+                            Toast.makeText(MainActivity.this, "Loaded: " + title, Toast.LENGTH_SHORT).show();
+                        }
+                        @Override
+                        public void onSharePgn(String pgn) {
+                            sharePgn(pgn);
+                        }
+                    });
         });
         fLichess.setOnClickListener(v -> selectLichessTab.run());
 
@@ -4119,11 +4170,13 @@ public class MainActivity extends Activity {
                             ? (afterLine.scoreMate > 0 ? 1500 : -1500)
                             : (afterLine.scoreCp != null ? afterLine.scoreCp : evalBefore);
 
+                    boolean isBestMove = uci.equalsIgnoreCase(bestUci);
                     int evalBeforeMover = white ? evalBefore : -evalBefore;
                     int evalAfterMover = white ? evalAfter : -evalAfter;
-                    int loss = uci.equalsIgnoreCase(bestUci) ? 0 : Math.max(0, evalBeforeMover - evalAfterMover);
+                    int loss = isBestMove ? 0 : Math.max(0, evalBeforeMover - evalAfterMover);
+                    double winDrop = isBestMove ? 0.0 : GameAnalyzer.computeWinPctLoss(evalBeforeMover, evalAfterMover);
 
-                    GameAnalyzer.Classification cls = GameAnalyzer.classify(loss, uci.equalsIgnoreCase(bestUci),
+                    GameAnalyzer.Classification cls = GameAnalyzer.classify(loss, isBestMove,
                             onlyOne, evalBeforeMover, evalAfterMover);
 
                     GameAnalyzer.MoveReport mr = new GameAnalyzer.MoveReport();
@@ -4138,13 +4191,14 @@ public class MainActivity extends Activity {
                     mr.evalBeforeCp = evalBefore;
                     mr.evalAfterCp = evalAfter;
                     mr.cpLoss = loss;
+                    mr.winPctLoss = winDrop;
                     mr.classification = cls;
-                    mr.critical = loss >= 100 || cls == GameAnalyzer.Classification.MISSED_WIN;
+                    mr.critical = winDrop >= 10.0 || loss >= 100 || cls == GameAnalyzer.Classification.MISSED_WIN;
                     mr.explanation = GameAnalyzer.buildExplanation(mr);
                     rep.moves.add(mr);
                     rep.evalGraphCp.add(evalAfter);
 
-                    double moveAcc = Math.max(0.0, Math.min(100.0, 103.1668 * Math.exp(-0.0045 * loss) - 3.1668));
+                    double moveAcc = GameAnalyzer.lichessMoveAccuracy(evalBeforeMover, evalAfterMover, isBestMove);
                     if (i < 20) { openSum += moveAcc; openN++; }
                     else if (i < 50) { midSum += moveAcc; midN++; }
                     else { endSum += moveAcc; endN++; }
@@ -4165,10 +4219,12 @@ public class MainActivity extends Activity {
 
                     if (white) pgn.append((i / 2) + 1).append(". ");
                     pgn.append(playedSan);
-                    if (cls == GameAnalyzer.Classification.INACCURACY) pgn.append("?! {Best: ").append(bestSan).append("}");
-                    else if (cls == GameAnalyzer.Classification.MISTAKE) pgn.append("? {Best: ").append(bestSan).append("}");
-                    else if (cls == GameAnalyzer.Classification.MISSED_WIN) pgn.append("? {Missed win, best: ").append(bestSan).append("}");
-                    else if (cls == GameAnalyzer.Classification.BLUNDER) pgn.append("?? {Best: ").append(bestSan).append("}");
+                    String evalTag = GameAnalyzer.formatLichessEvalTag(afterLine.scoreCp, afterLine.scoreMate);
+                    if (cls == GameAnalyzer.Classification.INACCURACY) pgn.append("?! { ").append(evalTag).append(" Best: ").append(bestSan).append(" }");
+                    else if (cls == GameAnalyzer.Classification.MISTAKE) pgn.append("? { ").append(evalTag).append(" Best: ").append(bestSan).append(" }");
+                    else if (cls == GameAnalyzer.Classification.MISSED_WIN) pgn.append("? { ").append(evalTag).append(" Missed win, best: ").append(bestSan).append(" }");
+                    else if (cls == GameAnalyzer.Classification.BLUNDER) pgn.append("?? { ").append(evalTag).append(" Best: ").append(bestSan).append(" }");
+                    else pgn.append(" { ").append(evalTag).append(" }");
                     pgn.append(' ');
 
                     prevCp = evalAfter;
@@ -4411,127 +4467,7 @@ public class MainActivity extends Activity {
         dlg.show();
     }
 
-    // ==================== LICHESS, CHESS.COM & PGN IMPORT ====================
-
-    private void showLichessAndImportDialog() {
-        String[] opts = {
-                "Import Lichess Games (by Username)",
-                "Import Lichess Game (ID or URL)",
-                "Import Chess.com Games (by Username)",
-                "Paste FEN or PGN (Multi-game supported)"
-        };
-        new AlertDialog.Builder(this)
-                .setTitle("External Game Import")
-                .setItems(opts, (d, which) -> {
-                    if (which == 0) {
-                        promptSavedUsername(false, this::fetchLichessUser);
-                    } else if (which == 1) {
-                        EditText inp = new EditText(this);
-                        inp.setHint("e.g. https://lichess.org/abcdef12");
-                        new AlertDialog.Builder(this).setTitle("Lichess Game ID / URL").setView(inp)
-                                .setPositiveButton("Import", (dd, w) -> fetchLichessGame(inp.getText().toString()))
-                                .setNegativeButton("Cancel", null).show();
-                    } else if (which == 2) {
-                        promptSavedUsername(true, this::fetchChessComUser);
-                    } else {
-                        showLoadFenPgnDialog();
-                    }
-                })
-                .show();
-    }
-
-    private interface UsernameCallback {
-        void onSelected(String username);
-    }
-
-    private void promptSavedUsername(boolean chessCom, UsernameCallback cb) {
-        List<String> saved = ChessComClient.getSavedUsernames(this, chessCom);
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(16), dp(8), dp(16), 0);
-        EditText inp = new EditText(this);
-        inp.setHint(chessCom ? "Chess.com username" : "Lichess username");
-        if (!saved.isEmpty()) inp.setText(saved.get(0));
-        box.addView(inp);
-        if (!saved.isEmpty()) {
-            TextView lbl = new TextView(this);
-            lbl.setText("Saved: " + TextUtils.join(", ", saved));
-            lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-            lbl.setTextColor(M3Expressive.onSurfaceVariant());
-            lbl.setPadding(0, dp(6), 0, 0);
-            box.addView(lbl);
-        }
-        new AlertDialog.Builder(this)
-                .setTitle(chessCom ? "Chess.com Username" : "Lichess Username")
-                .setView(box)
-                .setPositiveButton("Fetch", (dd, w) -> {
-                    String u = inp.getText().toString().trim();
-                    if (!u.isEmpty()) {
-                        ChessComClient.saveUsername(this, chessCom, u);
-                        cb.onSelected(u);
-                    }
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
-    }
-
-    private void fetchChessComUser(String user) {
-        if (user == null || user.trim().isEmpty()) return;
-        Toast.makeText(this, "Fetching Chess.com games…", Toast.LENGTH_SHORT).show();
-        bgExecutor.execute(() -> {
-            try {
-                List<ChessComClient.ImportedGame> games = ChessComClient.fetchRecentGames(user, 12);
-                uiHandler.post(() -> {
-                    if (games.isEmpty()) {
-                        Toast.makeText(this, "No games found for " + user, Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                    String[] labels = new String[games.size()];
-                    for (int i = 0; i < games.size(); i++) labels[i] = games.get(i).summary();
-                    new AlertDialog.Builder(this).setTitle("Select Chess.com Game")
-                            .setItems(labels, (d, idx) -> loadPgnOrFen(games.get(idx).pgn))
-                            .show();
-                });
-            } catch (Exception e) {
-                uiHandler.post(() -> Toast.makeText(this, "Chess.com error: " + e.getMessage(), Toast.LENGTH_LONG).show());
-            }
-        });
-    }
-
-    private void fetchLichessUser(String user) {
-        if (user == null || user.trim().isEmpty()) return;
-        Toast.makeText(this, "Fetching Lichess games…", Toast.LENGTH_SHORT).show();
-        bgExecutor.execute(() -> {
-            try {
-                List<LichessClient.LichessGame> games = LichessClient.fetchRecentGames(user, 10);
-                uiHandler.post(() -> {
-                    if (games.isEmpty()) {
-                        Toast.makeText(this, "No games found for " + user, Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                    String[] labels = new String[games.size()];
-                    for (int i = 0; i < games.size(); i++) labels[i] = games.get(i).label;
-                    new AlertDialog.Builder(this).setTitle("Select Lichess Game")
-                            .setItems(labels, (d, idx) -> loadPgnOrFen(games.get(idx).pgn))
-                            .show();
-                });
-            } catch (Exception e) {
-                uiHandler.post(() -> Toast.makeText(this, "Lichess error: " + e.getMessage(), Toast.LENGTH_LONG).show());
-            }
-        });
-    }
-
-    private void fetchLichessGame(String idOrUrl) {
-        if (idOrUrl == null || idOrUrl.trim().isEmpty()) return;
-        bgExecutor.execute(() -> {
-            try {
-                String pgn = LichessClient.fetchGamePgnById(idOrUrl);
-                uiHandler.post(() -> loadPgnOrFen(pgn));
-            } catch (Exception e) {
-                uiHandler.post(() -> Toast.makeText(this, "Lichess error: " + e.getMessage(), Toast.LENGTH_LONG).show());
-            }
-        });
-    }
+    // ==================== OFFLINE PGN / FEN IMPORT ====================
 
     private void showLoadFenPgnDialog() {
         EditText input = new EditText(this);
@@ -5267,8 +5203,14 @@ public class MainActivity extends Activity {
 
     private void showAboutDialog() {
         showM3MessageDialog(
-                "Chess Vision SF19 v" + versionName,
-                "Complete Android Chess Analysis, Bots, Offline Opening Explorer, Trap Trainer, Tactical Training, Game Reports, Chess960, EvE, Lichess/Chess.com Import & Screen/Photo Vision.\n\nEngine: " + engineStatusText,
+                "Chess Vision SF19 v" + versionName + " (Offline)",
+                "100% Offline Chess Analysis & Training (No Internet Permission).\n\n" +
+                "• Stockfish 19 ARM64 Engine (Lichess engine)\n" +
+                "• Lichess open-source win%, accuracy & [%eval] PGN formulas\n" +
+                "• Offline Studies, Coordinates Trainer & OTB Chess Clock\n" +
+                "• Kept from Chess Vision: Bundled Background Music (+ Import) & Opening Traps\n" +
+                "• Full-screen Board Editor, Screen Scan, Bots, Puzzles, Chess960, EvE & Archive\n\n" +
+                "Engine: " + engineStatusText,
                 "Data Sources & Licenses",
                 () -> showM3MessageDialog("Data Sources & Licenses",
                         dataRepo.getSourcesAndLicensesText(), null, null));

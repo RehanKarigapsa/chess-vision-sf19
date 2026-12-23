@@ -3,7 +3,7 @@
 <head><meta charset="utf-8"></head>
 <body>
 <script>
-  // Stockfish 19 WASM Worker Host inside Android WebView
+  // Fully Offline Stockfish 19 WASM Worker Host (zero network / CDN fallback)
   let worker = null;
   let ready = false;
   let currentMode = 'light';
@@ -25,44 +25,27 @@
     const file = currentMode === 'normal'
       ? 'stockfish-19-single.js'
       : 'stockfish-19-lite-single.js';
-
-    // Try local assets first, then jsDelivr CDN
     const localUrl = './' + file;
-    const cdnUrl = 'https://cdn.jsdelivr.net/npm/stockfish@19.0.2/bin/' + file;
 
-    const startWorker = (url, isFallback) => {
-      try {
-        const blobCode = `importScripts("${url}");`;
-        const blobUrl = URL.createObjectURL(new Blob([blobCode], { type: 'application/javascript' }));
-        worker = new Worker(blobUrl);
-        worker.onmessage = (e) => {
-          const line = typeof e.data === 'string' ? e.data : String(e.data);
-          if (line === 'uciok') {
-            ready = true;
-            postToAndroid('ready', { mode: currentMode, source: isFallback ? 'cdn' : 'local' });
-          }
-          postToAndroid('uci', line);
-        };
-        worker.onerror = () => {
-          if (!isFallback) {
-            startWorker(cdnUrl, true);
-          } else {
-            postToAndroid('error', 'Stockfish 19 WASM failed to load');
-          }
-        };
-        worker.postMessage('uci');
-      } catch (err) {
-        if (!isFallback) {
-          startWorker(cdnUrl, true);
-        } else {
-          postToAndroid('error', err.message || 'Worker init failed');
+    try {
+      const blobCode = `importScripts("${localUrl}");`;
+      const blobUrl = URL.createObjectURL(new Blob([blobCode], { type: 'application/javascript' }));
+      worker = new Worker(blobUrl);
+      worker.onmessage = (e) => {
+        const line = typeof e.data === 'string' ? e.data : String(e.data);
+        if (line === 'uciok') {
+          ready = true;
+          postToAndroid('ready', { mode: currentMode, source: 'local' });
         }
-      }
-    };
-
-    fetch(localUrl, { method: 'HEAD' })
-      .then((r) => startWorker(r.ok ? localUrl : cdnUrl, !r.ok))
-      .catch(() => startWorker(cdnUrl, true));
+        postToAndroid('uci', line);
+      };
+      worker.onerror = () => {
+        postToAndroid('error', 'Local Stockfish WASM not bundled (using native offline engine)');
+      };
+      worker.postMessage('uci');
+    } catch (err) {
+      postToAndroid('error', err.message || 'Local WASM worker unavailable');
+    }
   }
 
   window.sfCommand = function(cmd) {
