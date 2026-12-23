@@ -58,6 +58,8 @@ public class StockfishEngine {
     private String mode = "light"; // "light" or "normal"
     private int depth = 16;
     private int multiPv = 3;
+    private int threads = 4;
+    private int hashMb = 32;
     private String currentTurn = "w";
     private volatile int searchGeneration = 0;
 
@@ -71,8 +73,9 @@ public class StockfishEngine {
 
     public void setMode(String mode) {
         this.mode = "normal".equals(mode) ? "normal" : "light";
+        this.hashMb = "normal".equals(this.mode) ? 64 : 16;
         if (nativeReady) {
-            sendNativeUci("setoption name Hash value " + ("normal".equals(this.mode) ? 64 : 16));
+            sendNativeUci("setoption name Hash value " + this.hashMb);
         } else if (webView != null) {
             wasmReady = false;
             mainHandler.post(() -> webView.evaluateJavascript("window.sfSetMode('" + this.mode + "')", null));
@@ -81,7 +84,21 @@ public class StockfishEngine {
     }
 
     public void setDepth(int depth) {
-        this.depth = Math.max(4, Math.min(26, depth));
+        this.depth = Math.max(4, Math.min(25, depth));
+    }
+
+    public void setThreads(int threads) {
+        this.threads = Math.max(1, Math.min(6, threads));
+        if (nativeReady) {
+            sendNativeUci("setoption name Threads value " + this.threads);
+        }
+    }
+
+    public void setHash(int hashMb) {
+        this.hashMb = Math.max(16, Math.min(512, hashMb));
+        if (nativeReady) {
+            sendNativeUci("setoption name Hash value " + this.hashMb);
+        }
     }
 
     public void setMultiPv(int multiPv) {
@@ -119,12 +136,22 @@ public class StockfishEngine {
             });
 
             sendNativeUci("uci");
+            sendNativeUci("setoption name Threads value " + this.threads);
+            sendNativeUci("setoption name Hash value " + this.hashMb);
             nativeReady = true;
             notifyStatus("Stockfish 19 Native Ready", true);
             return true;
         } catch (Exception e) {
             return false;
         }
+    }
+
+    private static boolean isValidFen(String fen) {
+        if (fen == null || fen.trim().isEmpty()) return false;
+        String[] parts = fen.trim().split("\\s+");
+        if (parts.length < 2) return false;
+        String board = parts[0];
+        return board.contains("K") && board.contains("k") && board.split("/").length == 8;
     }
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
@@ -166,7 +193,7 @@ public class StockfishEngine {
     }
 
     public void analyzeFen(String fen) {
-        if (fen == null || !BoardDetector.isLegalFen(fen)) return;
+        if (!isValidFen(fen)) return;
         String[] parts = fen.split("\\s+");
         currentTurn = parts.length > 1 ? parts[1] : "w";
         final int gen = ++searchGeneration;

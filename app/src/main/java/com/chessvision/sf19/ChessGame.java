@@ -215,6 +215,67 @@ public class ChessGame {
         return white ? isWhitePiece(p) : !isWhitePiece(p);
     }
 
+    public List<Move> getLegalMovesForSquare(int row, int col) {
+        List<Move> out = new ArrayList<>();
+        for (Move m : getLegalMoves()) {
+            if (m.fromRow == row && m.fromCol == col) {
+                out.add(m);
+            }
+        }
+        return out;
+    }
+
+    public void setSquare(int row, int col, char piece) {
+        if (row >= 0 && row < 8 && col >= 0 && col < 8) {
+            board[row][col] = piece;
+        }
+    }
+
+    public void clearBoard() {
+        for (int r = 0; r < 8; r++) {
+            for (int c = 0; c < 8; c++) {
+                board[r][c] = '.';
+            }
+        }
+        board[0][4] = 'k';
+        board[7][4] = 'K';
+        wk = false; wq = false; bk = false; bq = false;
+        epRow = -1; epCol = -1;
+        history.clear();
+        sanHistory.clear();
+        readableHistory.clear();
+        lastMove = null;
+    }
+
+    public void setWhiteTurn(boolean white) {
+        this.whiteTurn = white;
+        epRow = -1;
+        epCol = -1;
+    }
+
+    public int getMaterialBalance() {
+        int score = 0;
+        for (int r = 0; r < 8; r++) {
+            for (int c = 0; c < 8; c++) {
+                char p = board[r][c];
+                int v = pieceVal(Character.toUpperCase(p));
+                if (p >= 'A' && p <= 'Z') score += v;
+                else if (p >= 'a' && p <= 'z') score -= v;
+            }
+        }
+        return score;
+    }
+
+    private static int pieceVal(char u) {
+        switch (u) {
+            case 'Q': return 9;
+            case 'R': return 5;
+            case 'B': case 'N': return 3;
+            case 'P': return 1;
+            default: return 0;
+        }
+    }
+
     public List<Move> getLegalMoves() {
         List<Move> pseudo = generatePseudoMoves(whiteTurn);
         List<Move> legal = new ArrayList<>();
@@ -661,7 +722,7 @@ public class ChessGame {
         boolean nextTurn = whiteTurn;
         if (whiteChanged && !blackChanged) nextTurn = false;
         else if (blackChanged && !whiteChanged) nextTurn = true;
-        else if (BoardDetector.buildPlacementFen(detected).equals("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR")) {
+        else if (buildPlacement(detected).equals("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR")) {
             nextTurn = true;
         }
 
@@ -680,6 +741,25 @@ public class ChessGame {
         this.readableHistory.clear();
         this.lastMove = null;
         return 2;
+    }
+
+    private static String buildPlacement(char[][] b) {
+        StringBuilder sb = new StringBuilder();
+        for (int r = 0; r < 8; r++) {
+            int empty = 0;
+            for (int c = 0; c < 8; c++) {
+                char ch = b[r][c];
+                if (ch == '.' || ch == 0) {
+                    empty++;
+                } else {
+                    if (empty > 0) { sb.append(empty); empty = 0; }
+                    sb.append(ch);
+                }
+            }
+            if (empty > 0) sb.append(empty);
+            if (r < 7) sb.append('/');
+        }
+        return sb.toString();
     }
 
     private static boolean boardsEqual(char[][] a, char[][] b) {
