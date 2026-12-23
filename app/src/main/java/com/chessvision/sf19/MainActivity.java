@@ -167,7 +167,7 @@ public class MainActivity extends Activity {
 
     private char editorSelectedPiece = 'P';
     private String engineStatusText = "Starting Stockfish 19…";
-    private String versionName = "2.4.3";
+    private String versionName = "2.5.0";
 
     // UI Views
     private FrameLayout rootFrame;
@@ -867,6 +867,358 @@ public class MainActivity extends Activity {
         return wrap;
     }
 
+    private void openBoardEditorScreen() {
+        final int accentBlue = M3Expressive.primary();
+        final android.app.Dialog dlg = new android.app.Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar);
+
+        final ChessGame edGame = new ChessGame();
+        edGame.loadFen(this.game.getFen());
+        final List<String> undoFens = new ArrayList<>();
+        final List<String> redoFens = new ArrayList<>();
+        final char[] selectedPc = {this.editorSelectedPiece};
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(M3Expressive.surfaceBase());
+
+        // 1. Top Controls: Reset/Clear | To Move (W/B) | Castle (K Q k q)
+        LinearLayout topCtrl = new LinearLayout(this);
+        topCtrl.setOrientation(LinearLayout.HORIZONTAL);
+        topCtrl.setGravity(Gravity.CENTER_VERTICAL);
+        topCtrl.setPadding(dp(12), dp(10), dp(12), dp(8));
+
+        LinearLayout rcCol = new LinearLayout(this);
+        rcCol.setOrientation(LinearLayout.VERTICAL);
+        TextView resetBtn = makeSmallPill("↺ Reset", M3Expressive.primaryContainer(), M3Expressive.onPrimaryContainer(), null);
+        resetBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(86), dp(32)));
+        TextView clearBtn = makeSmallPill("🗑 Clear", 0xFF3A1D22, M3Expressive.error(), null);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(86), dp(32));
+        clp.topMargin = dp(6);
+        rcCol.addView(resetBtn);
+        rcCol.addView(clearBtn, clp);
+        topCtrl.addView(rcCol);
+
+        // To Move
+        LinearLayout turnCol = new LinearLayout(this);
+        turnCol.setOrientation(LinearLayout.VERTICAL);
+        turnCol.setGravity(Gravity.CENTER_HORIZONTAL);
+        turnCol.setPadding(dp(10), 0, dp(10), 0);
+        TextView tmLbl = new TextView(this);
+        tmLbl.setText("To Move");
+        tmLbl.setTextColor(M3Expressive.onSurfaceVariant());
+        tmLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        turnCol.addView(tmLbl);
+        TextView turnBtn = makeSmallPill(edGame.isWhiteTurn() ? "White" : "Black",
+                M3Expressive.surfaceHigh(), M3Expressive.onSurface(), null);
+        turnBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(74), dp(34)));
+        turnCol.addView(turnBtn);
+        topCtrl.addView(turnCol);
+
+        // Castle (K Q k q)
+        LinearLayout castleCol = new LinearLayout(this);
+        castleCol.setOrientation(LinearLayout.VERTICAL);
+        TextView cLbl = new TextView(this);
+        cLbl.setText("Castle");
+        cLbl.setTextColor(M3Expressive.onSurfaceVariant());
+        cLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        castleCol.addView(cLbl);
+
+        LinearLayout cRow = new LinearLayout(this);
+        cRow.setOrientation(LinearLayout.HORIZONTAL);
+        String[] cNames = {"K", "Q", "k", "q"};
+        final TextView[] cBtns = new TextView[4];
+        for (int i = 0; i < 4; i++) {
+            TextView cb = new TextView(this);
+            cb.setText(cNames[i]);
+            cb.setGravity(Gravity.CENTER);
+            cb.setSingleLine(true);
+            cb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            cb.setTypeface(Typeface.DEFAULT_BOLD);
+            LinearLayout.LayoutParams cbp = new LinearLayout.LayoutParams(dp(34), dp(32));
+            cbp.rightMargin = dp(4);
+            cRow.addView(cb, cbp);
+            cBtns[i] = cb;
+        }
+        castleCol.addView(cRow);
+        topCtrl.addView(castleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(topCtrl);
+
+        // 2. Full-width Board
+        ChessBoardView edBoard = new ChessBoardView(this);
+        edBoard.setGame(edGame);
+        edBoard.setTheme(this.boardTheme);
+        edBoard.setPieceStyle(this.pieceStyle);
+        edBoard.setShowCoords(this.showCoords);
+        edBoard.setShowArrow(false);
+        edBoard.setEditorMode(true);
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        bLp.leftMargin = dp(8);
+        bLp.rightMargin = dp(8);
+        root.addView(edBoard, bLp);
+
+        // 3. 2-Row Piece Palette (Row 1: White KQRBNP + Flip, Row 2: Black kqrbnp + Delete)
+        LinearLayout paletteCard = new LinearLayout(this);
+        paletteCard.setOrientation(LinearLayout.VERTICAL);
+        paletteCard.setPadding(dp(10), dp(8), dp(10), dp(8));
+        paletteCard.setBackground(M3Expressive.roundedSurfaceWithStroke(
+                this, M3Expressive.surfaceContainer(), M3Expressive.outlineVariant(), 1f, 18f));
+        LinearLayout.LayoutParams pCardLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pCardLp.leftMargin = dp(10);
+        pCardLp.rightMargin = dp(10);
+        pCardLp.topMargin = dp(6);
+
+        final List<PieceIconView> allIcons = new ArrayList<>();
+        char[] whiteRow = {'K', 'Q', 'R', 'B', 'N', 'P'};
+        char[] blackRow = {'k', 'q', 'r', 'b', 'n', 'p', '.'};
+
+        LinearLayout rowW = new LinearLayout(this);
+        rowW.setOrientation(LinearLayout.HORIZONTAL);
+        rowW.setGravity(Gravity.CENTER);
+        for (char pc : whiteRow) {
+            PieceIconView piv = new PieceIconView(this, pc);
+            piv.setPieceStyle(this.pieceStyle);
+            piv.setSelectedPiece(selectedPc[0] == pc);
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+            ilp.rightMargin = dp(5);
+            rowW.addView(piv, ilp);
+            allIcons.add(piv);
+        }
+        TextView flipEdBtn = makeCircleIconBtn("⇄", M3Expressive.surfaceHigh(), accentBlue);
+        rowW.addView(flipEdBtn, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        paletteCard.addView(rowW);
+
+        LinearLayout rowB = new LinearLayout(this);
+        rowB.setOrientation(LinearLayout.HORIZONTAL);
+        rowB.setGravity(Gravity.CENTER);
+        rowB.setPadding(0, dp(6), 0, 0);
+        for (int i = 0; i < blackRow.length; i++) {
+            char pc = blackRow[i];
+            PieceIconView piv = new PieceIconView(this, pc);
+            piv.setPieceStyle(this.pieceStyle);
+            piv.setSelectedPiece(selectedPc[0] == pc);
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+            if (i < blackRow.length - 1) ilp.rightMargin = dp(5);
+            rowB.addView(piv, ilp);
+            allIcons.add(piv);
+        }
+        paletteCard.addView(rowB);
+        root.addView(paletteCard, pCardLp);
+
+        // 4. FEN Box + Copy/Paste
+        LinearLayout fenRow = new LinearLayout(this);
+        fenRow.setOrientation(LinearLayout.HORIZONTAL);
+        fenRow.setGravity(Gravity.CENTER_VERTICAL);
+        fenRow.setPadding(dp(10), dp(8), dp(10), dp(4));
+
+        TextView pasteFenBtn = makeSmallPill("Paste FEN", M3Expressive.surfaceHigh(), M3Expressive.onSurface(), null);
+        TextView copyFenBtn = makeSmallPill("Copy FEN", M3Expressive.surfaceHigh(), accentBlue, null);
+        fenRow.addView(pasteFenBtn);
+        fenRow.addView(copyFenBtn);
+        root.addView(fenRow);
+
+        HorizontalScrollView fenScroll = new HorizontalScrollView(this);
+        fenScroll.setHorizontalScrollBarEnabled(false);
+        TextView fenText = new TextView(this);
+        fenText.setTextColor(M3Expressive.onSurfaceVariant());
+        fenText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        fenText.setTypeface(Typeface.MONOSPACE);
+        fenText.setSingleLine(true);
+        fenText.setPadding(dp(12), dp(8), dp(12), dp(8));
+        fenScroll.addView(fenText);
+        fenScroll.setBackground(M3Expressive.roundedSurfaceWithStroke(
+                this, M3Expressive.surfaceLow(), M3Expressive.outlineVariant(), 1f, 12f));
+        LinearLayout.LayoutParams fslp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        fslp.leftMargin = dp(10);
+        fslp.rightMargin = dp(10);
+        root.addView(fenScroll, fslp);
+
+        // 5. Scan, Undo, Redo Row
+        LinearLayout toolsRow = new LinearLayout(this);
+        toolsRow.setOrientation(LinearLayout.HORIZONTAL);
+        toolsRow.setGravity(Gravity.CENTER_VERTICAL);
+        toolsRow.setPadding(dp(10), dp(8), dp(10), dp(8));
+
+        TextView scanBtn = makeSmallPill("📷 Scan", M3Expressive.surfaceHigh(), accentBlue, null);
+        TextView undoEdBtn = makeSmallPill("↶ Undo", M3Expressive.surfaceHigh(), M3Expressive.onSurface(), null);
+        TextView redoEdBtn = makeSmallPill("↷ Redo", M3Expressive.surfaceHigh(), M3Expressive.onSurface(), null);
+        toolsRow.addView(scanBtn);
+        toolsRow.addView(undoEdBtn);
+        toolsRow.addView(redoEdBtn);
+        root.addView(toolsRow);
+
+        // 6. Large Cancel & Done Buttons
+        LinearLayout ctaRow = new LinearLayout(this);
+        ctaRow.setOrientation(LinearLayout.HORIZONTAL);
+        ctaRow.setPadding(dp(10), dp(4), dp(10), dp(12));
+
+        TextView cancelBtn = new TextView(this);
+        cancelBtn.setText("Cancel");
+        cancelBtn.setTextColor(M3Expressive.onSurface());
+        cancelBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        cancelBtn.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        cancelBtn.setGravity(Gravity.CENTER);
+        cancelBtn.setSingleLine(true);
+        cancelBtn.setBackground(M3Expressive.roundedSurfaceWithStroke(
+                this, M3Expressive.surfaceLow(), M3Expressive.outlineVariant(), 1f, 24f));
+        LinearLayout.LayoutParams canLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
+        canLp.rightMargin = dp(8);
+        ctaRow.addView(cancelBtn, canLp);
+
+        TextView doneBtn = new TextView(this);
+        doneBtn.setText("Done");
+        doneBtn.setTextColor(Color.WHITE);
+        doneBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        doneBtn.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        doneBtn.setGravity(Gravity.CENTER);
+        doneBtn.setSingleLine(true);
+        doneBtn.setBackground(M3Expressive.rippleSurface(this, accentBlue, Color.argb(60, 255, 255, 255), 24f));
+        ctaRow.addView(doneBtn, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        root.addView(ctaRow);
+
+        Runnable syncEditorUi = () -> {
+            String f = edGame.getFen();
+            fenText.setText(f);
+            turnBtn.setText(edGame.isWhiteTurn() ? "White" : "Black");
+            boolean[] rights = {
+                    edGame.isWhiteKingsideCastle(), edGame.isWhiteQueensideCastle(),
+                    edGame.isBlackKingsideCastle(), edGame.isBlackQueensideCastle()
+            };
+            for (int i = 0; i < 4; i++) {
+                cBtns[i].setBackground(M3Expressive.roundedSurface(
+                        this, rights[i] ? accentBlue : M3Expressive.surfaceHigh(), 10f));
+                cBtns[i].setTextColor(rights[i] ? Color.WHITE : M3Expressive.onSurfaceVariant());
+            }
+            edBoard.invalidate();
+        };
+
+        Runnable pushUndo = () -> {
+            undoFens.add(edGame.getFen());
+            redoFens.clear();
+        };
+
+        for (PieceIconView piv : allIcons) {
+            piv.setOnClickListener(v -> {
+                selectedPc[0] = piv.getPiece();
+                this.editorSelectedPiece = selectedPc[0];
+                for (PieceIconView item : allIcons) {
+                    item.setSelectedPiece(item.getPiece() == selectedPc[0]);
+                }
+            });
+        }
+
+        edBoard.setOnBoardActionListener(new ChessBoardView.OnBoardActionListener() {
+            @Override public void onMovePlayed(ChessGame.Move move) {}
+            @Override public void onPromotionNeeded(int fr, int fc, int tr, int tc) {}
+            @Override public void onEditorSquareTapped(int row, int col) {
+                pushUndo.run();
+                if (selectedPc[0] == '.') {
+                    edGame.setSquare(row, col, '.');
+                } else {
+                    edGame.setSquare(row, col, selectedPc[0]);
+                }
+                syncEditorUi.run();
+            }
+        });
+
+        resetBtn.setOnClickListener(v -> { pushUndo.run(); edGame.reset(); syncEditorUi.run(); });
+        clearBtn.setOnClickListener(v -> { pushUndo.run(); edGame.clearBoard(); syncEditorUi.run(); });
+        turnBtn.setOnClickListener(v -> { pushUndo.run(); edGame.toggleTurn(); syncEditorUi.run(); });
+        flipEdBtn.setOnClickListener(v -> edBoard.setFlipped(!edBoard.isFlipped()));
+
+        for (int i = 0; i < 4; i++) {
+            final int idx = i;
+            cBtns[i].setOnClickListener(v -> {
+                pushUndo.run();
+                boolean wk = edGame.isWhiteKingsideCastle();
+                boolean wq = edGame.isWhiteQueensideCastle();
+                boolean bk = edGame.isBlackKingsideCastle();
+                boolean bq = edGame.isBlackQueensideCastle();
+                if (idx == 0) wk = !wk;
+                else if (idx == 1) wq = !wq;
+                else if (idx == 2) bk = !bk;
+                else bq = !bq;
+                edGame.setCastlingRights(wk, wq, bk, bq);
+                syncEditorUi.run();
+            });
+        }
+
+        pasteFenBtn.setOnClickListener(v -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount() > 0) {
+                CharSequence clip = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
+                if (clip != null) {
+                    pushUndo.run();
+                    if (edGame.loadFen(clip.toString().trim())) {
+                        syncEditorUi.run();
+                        Toast.makeText(this, "FEN loaded", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                }
+            }
+            Toast.makeText(this, "No valid FEN in clipboard", Toast.LENGTH_SHORT).show();
+        });
+        copyFenBtn.setOnClickListener(v -> copyText("FEN", edGame.getFen()));
+
+        undoEdBtn.setOnClickListener(v -> {
+            if (!undoFens.isEmpty()) {
+                redoFens.add(edGame.getFen());
+                edGame.loadFen(undoFens.remove(undoFens.size() - 1));
+                syncEditorUi.run();
+            }
+        });
+        redoEdBtn.setOnClickListener(v -> {
+            if (!redoFens.isEmpty()) {
+                undoFens.add(edGame.getFen());
+                edGame.loadFen(redoFens.remove(redoFens.size() - 1));
+                syncEditorUi.run();
+            }
+        });
+
+        scanBtn.setOnClickListener(v -> {
+            String[] scanOpts = {"Live Screen Vision (Capture)", "Pick Screenshot / Photo", "Capture Camera Photo"};
+            showM3MenuDialog("Scan Chessboard", scanOpts, which -> {
+                dlg.dismiss();
+                if (which == 0) startScreenVision();
+                else showPhotoRecognitionDialog();
+            });
+        });
+
+        cancelBtn.setOnClickListener(v -> dlg.dismiss());
+        doneBtn.setOnClickListener(v -> {
+            String f = edGame.getFen();
+            if (!f.contains("K") || !f.contains("k")) {
+                Toast.makeText(this, "Position must contain both White and Black kings", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            this.game.loadFen(f);
+            this.playedUci.clear();
+            this.forwardUci.clear();
+            this.lastReport = null;
+            this.reviewUiState = REVIEW_NONE;
+            dlg.dismiss();
+            setAppMode(MODE_ANALYSIS, 0);
+            triggerAnalysisIfActive();
+        });
+
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                    insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+            return insets;
+        });
+
+        dlg.setContentView(root);
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            dlg.getWindow().setStatusBarColor(M3Expressive.surfaceBase());
+            dlg.getWindow().setNavigationBarColor(M3Expressive.surfaceBase());
+        }
+        syncEditorUi.run();
+        dlg.show();
+    }
+
     private TextView makeSmallPill(String text, int bg, int fg, View.OnClickListener click) {
         TextView tv = new TextView(this);
         tv.setText(text);
@@ -992,8 +1344,8 @@ public class MainActivity extends Activity {
             analysisGame();
         }));
         list.addView(makeDrawerItem(3, "✏", "Board Editor / Scan", v -> {
-            setAppMode(MODE_EDITOR, 3);
             setDrawerOpen(false);
+            openBoardEditorScreen();
         }));
         list.addView(makeDrawerItem(4, "🗂", "Games Archive", v -> {
             setDrawerOpen(false);
@@ -3662,7 +4014,6 @@ public class MainActivity extends Activity {
         String[] themeNames = {"Walnut Wood", "Tournament Green", "Slate Indigo", "Obsidian Dark", "Coral Marble"};
         String[] pieceNames = {"Classic Staunton", "Neo Bold", "Outlined"};
         String[] items = {
-                "App Theme: " + (darkMode ? "Dark" : "Light"),
                 "Board Theme: " + themeNames[boardTheme % themeNames.length],
                 "Custom Board Square Colors…",
                 "Piece Style: " + pieceNames[pieceStyle % pieceNames.length],
@@ -3680,107 +4031,105 @@ public class MainActivity extends Activity {
                 "Coordinates: " + (showCoords ? "ON" : "OFF"),
                 "Best Move Arrows: " + (showArrow ? "ON" : "OFF"),
                 "Threat Indicators: " + (showThreats ? "ON" : "OFF"),
+                "Position Library (FEN)…",
+                "Hardware Board (Bluetooth)…",
                 "Backup & Restore Data…"
         };
-        new AlertDialog.Builder(this)
-                .setTitle("Settings")
-                .setItems(items, (d, which) -> {
-                    switch (which) {
-                        case 0:
-                            darkMode = !darkMode;
-                            prefs.edit().putBoolean(KEY_DARK_MODE, darkMode).apply();
-                            buildUi();
-                            refreshAllUi();
-                            break;
-                        case 1:
-                            boardTheme = (boardTheme + 1) % 5;
-                            prefs.edit().putInt(KEY_THEME, boardTheme).apply();
-                            boardView.setTheme(boardTheme);
-                            break;
-                        case 2:
-                            showCustomBoardColorsDialog();
-                            return;
-                        case 3:
-                            pieceStyle = (pieceStyle + 1) % 3;
-                            prefs.edit().putInt(KEY_PIECE_STYLE, pieceStyle).apply();
-                            boardView.setPieceStyle(pieceStyle);
-                            break;
-                        case 4:
-                            animSpeedMs = nextInArray(new int[]{0, 80, 140, 240}, animSpeedMs);
-                            prefs.edit().putInt(KEY_ANIM_SPEED, animSpeedMs).apply();
-                            boardView.setAnimationSpeedMs(animSpeedMs);
-                            break;
-                        case 5:
-                            verticalEval = !verticalEval;
-                            prefs.edit().putBoolean(KEY_VERTICAL_EVAL, verticalEval).apply();
-                            buildUi();
-                            refreshAllUi();
-                            break;
-                        case 6:
-                            maxDepth = nextInArray(new int[]{8, 12, 16, 18, 20, 22, 25}, maxDepth);
-                            prefs.edit().putInt(KEY_DEPTH, maxDepth).apply();
-                            engine.setDepth(maxDepth);
-                            triggerAnalysisIfActive();
-                            break;
-                        case 7:
-                            moveTimeMs = nextInArray(new int[]{0, 500, 1500, 3000, 5000}, moveTimeMs);
-                            prefs.edit().putInt(KEY_MOVETIME, moveTimeMs).apply();
-                            engine.setMoveTimeMs(moveTimeMs);
-                            break;
-                        case 8:
-                            threads = nextInArray(new int[]{1, 2, 4, 6}, threads);
-                            prefs.edit().putInt(KEY_THREADS, threads).apply();
-                            engine.setThreads(threads);
-                            break;
-                        case 9:
-                            hashMb = nextInArray(new int[]{16, 32, 64, 128, 256}, hashMb);
-                            prefs.edit().putInt(KEY_HASH, hashMb).apply();
-                            engine.setHash(hashMb);
-                            break;
-                        case 10:
-                            showEngineSelectorDialog();
-                            return;
-                        case 11:
-                            showMusicLibraryDialog();
-                            return;
-                        case 12:
-                            soundEnabled = !soundEnabled;
-                            prefs.edit().putBoolean(KEY_SOUND, soundEnabled).apply();
-                            if (soundManager != null) soundManager.setSoundEnabled(soundEnabled);
-                            break;
-                        case 13:
-                            hapticEnabled = !hapticEnabled;
-                            prefs.edit().putBoolean(KEY_HAPTIC, hapticEnabled).apply();
-                            if (soundManager != null) soundManager.setHapticEnabled(hapticEnabled);
-                            break;
-                        case 14:
-                            assistHints = !assistHints;
-                            prefs.edit().putBoolean(KEY_ASSIST_HINTS, assistHints).apply();
-                            break;
-                        case 15:
-                            showCoords = !showCoords;
-                            prefs.edit().putBoolean(KEY_COORDS, showCoords).apply();
-                            boardView.setShowCoords(showCoords);
-                            break;
-                        case 16:
-                            showArrow = !showArrow;
-                            prefs.edit().putBoolean(KEY_ARROW, showArrow).apply();
-                            boardView.setShowArrow(showArrow && showEngineLines);
-                            updateCandidateArrows();
-                            break;
-                        case 17:
-                            showThreats = !showThreats;
-                            prefs.edit().putBoolean(KEY_THREATS, showThreats).apply();
-                            boardView.setShowThreats(showThreats);
-                            break;
-                        case 18:
-                            showBackupRestoreDialog();
-                            return;
-                    }
-                    showSettingsDialog();
-                })
-                .setPositiveButton("Done", null)
-                .show();
+        showM3MenuDialog("Settings", items, which -> {
+            switch (which) {
+                case 0:
+                    boardTheme = (boardTheme + 1) % 5;
+                    prefs.edit().putInt(KEY_THEME, boardTheme).apply();
+                    boardView.setTheme(boardTheme);
+                    break;
+                case 1:
+                    showCustomBoardColorsDialog();
+                    return;
+                case 2:
+                    pieceStyle = (pieceStyle + 1) % 3;
+                    prefs.edit().putInt(KEY_PIECE_STYLE, pieceStyle).apply();
+                    boardView.setPieceStyle(pieceStyle);
+                    break;
+                case 3:
+                    animSpeedMs = nextInArray(new int[]{0, 80, 140, 240}, animSpeedMs);
+                    prefs.edit().putInt(KEY_ANIM_SPEED, animSpeedMs).apply();
+                    boardView.setAnimationSpeedMs(animSpeedMs);
+                    break;
+                case 4:
+                    verticalEval = !verticalEval;
+                    prefs.edit().putBoolean(KEY_VERTICAL_EVAL, verticalEval).apply();
+                    buildUi();
+                    refreshAllUi();
+                    break;
+                case 5:
+                    maxDepth = nextInArray(new int[]{8, 12, 16, 18, 20, 22, 25}, maxDepth);
+                    prefs.edit().putInt(KEY_DEPTH, maxDepth).apply();
+                    engine.setDepth(maxDepth);
+                    triggerAnalysisIfActive();
+                    break;
+                case 6:
+                    moveTimeMs = nextInArray(new int[]{0, 500, 1500, 3000, 5000}, moveTimeMs);
+                    prefs.edit().putInt(KEY_MOVETIME, moveTimeMs).apply();
+                    engine.setMoveTimeMs(moveTimeMs);
+                    break;
+                case 7:
+                    threads = nextInArray(new int[]{1, 2, 4, 6}, threads);
+                    prefs.edit().putInt(KEY_THREADS, threads).apply();
+                    engine.setThreads(threads);
+                    break;
+                case 8:
+                    hashMb = nextInArray(new int[]{16, 32, 64, 128, 256}, hashMb);
+                    prefs.edit().putInt(KEY_HASH, hashMb).apply();
+                    engine.setHash(hashMb);
+                    break;
+                case 9:
+                    showEngineSelectorDialog();
+                    return;
+                case 10:
+                    showMusicLibraryDialog();
+                    return;
+                case 11:
+                    soundEnabled = !soundEnabled;
+                    prefs.edit().putBoolean(KEY_SOUND, soundEnabled).apply();
+                    if (soundManager != null) soundManager.setSoundEnabled(soundEnabled);
+                    break;
+                case 12:
+                    hapticEnabled = !hapticEnabled;
+                    prefs.edit().putBoolean(KEY_HAPTIC, hapticEnabled).apply();
+                    if (soundManager != null) soundManager.setHapticEnabled(hapticEnabled);
+                    break;
+                case 13:
+                    assistHints = !assistHints;
+                    prefs.edit().putBoolean(KEY_ASSIST_HINTS, assistHints).apply();
+                    break;
+                case 14:
+                    showCoords = !showCoords;
+                    prefs.edit().putBoolean(KEY_COORDS, showCoords).apply();
+                    boardView.setShowCoords(showCoords);
+                    break;
+                case 15:
+                    showArrow = !showArrow;
+                    prefs.edit().putBoolean(KEY_ARROW, showArrow).apply();
+                    boardView.setShowArrow(showArrow && showEngineLines);
+                    updateCandidateArrows();
+                    break;
+                case 16:
+                    showThreats = !showThreats;
+                    prefs.edit().putBoolean(KEY_THREATS, showThreats).apply();
+                    boardView.setShowThreats(showThreats);
+                    break;
+                case 17:
+                    showPositionLibraryDialog();
+                    return;
+                case 18:
+                    showHardwareBoardDialog();
+                    return;
+                case 19:
+                    showBackupRestoreDialog();
+                    return;
+            }
+            showSettingsDialog();
+        });
     }
 
     // ==================== V2.2.0 FEATURE DIALOGS & HANDLERS ====================
