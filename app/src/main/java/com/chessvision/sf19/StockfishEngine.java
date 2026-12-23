@@ -306,71 +306,77 @@ public class StockfishEngine {
 
         if (nativeReady) {
             synchronized (syncLock) {
-                stopAndWaitReadyLocked();
-                long mySearchId = ++activeSearchId;
-                syncBestLine = null;
-                syncLatestRawInfo = null;
-                syncBestMove = "";
-                syncDone = false;
-                syncMode = true;
-                currentTurn = turn;
-                String goCmd = useTime
-                        ? ("go movetime " + clampedTimeMs)
-                        : ("go depth " + clampedDepth);
-                long startNs = System.nanoTime();
-                if (lastNativeMultiPv != clampedPv) {
-                    sendNativeUci("setoption name MultiPV value " + clampedPv);
-                    lastNativeMultiPv = clampedPv;
-                }
-                sendNativeUci("position fen " + fen);
-                synchronized (searchStateLock) {
-                    searchRunning = true;
-                }
-                sendNativeUci(goCmd);
-                long waitMs = useTime
-                        ? (clampedTimeMs + 3000L)
-                        : Math.max(15000L, clampedDepth * 2000L);
-                long deadline = System.currentTimeMillis() + waitMs;
-                while (!syncDone) {
-                    long rem = deadline - System.currentTimeMillis();
-                    if (rem <= 0) break;
-                    try { syncLock.wait(rem); } catch (InterruptedException e) { break; }
-                }
-                boolean timedOut = !syncDone;
-                syncMode = false;
-                String rawInfo = syncLatestRawInfo;
-                if (rawInfo != null && syncBestLine == null) {
-                    syncBestLine = parseUciInfoLine(rawInfo, turn);
-                }
-                if (timedOut) {
-                    logEval("SF_TIMEOUT cmd=\"" + goCmd + "\" after " + waitMs + "ms; stopping & recovering");
-                    sendNativeUci("stop");
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    stopAndWaitReadyLocked();
+                    long mySearchId = ++activeSearchId;
+                    syncBestLine = null;
+                    syncLatestRawInfo = null;
+                    syncBestMove = "";
+                    syncDone = false;
+                    syncMode = true;
+                    currentTurn = turn;
+                    String goCmd = useTime
+                            ? ("go movetime " + clampedTimeMs)
+                            : ("go depth " + clampedDepth);
+                    long startNs = System.nanoTime();
+                    if (lastNativeMultiPv != clampedPv) {
+                        sendNativeUci("setoption name MultiPV value " + clampedPv);
+                        lastNativeMultiPv = clampedPv;
+                    }
+                    sendNativeUci("position fen " + fen);
                     synchronized (searchStateLock) {
-                        long stopEnd = System.currentTimeMillis() + 1200L;
-                        while (searchRunning) {
-                            long r = stopEnd - System.currentTimeMillis();
-                            if (r <= 0) { searchRunning = false; break; }
-                            try { searchStateLock.wait(r); } catch (InterruptedException e) { break; }
+                        searchRunning = true;
+                    }
+                    sendNativeUci(goCmd);
+                    long waitMs = useTime
+                            ? (clampedTimeMs + 3000L)
+                            : Math.max(15000L, clampedDepth * 2000L);
+                    long deadline = System.currentTimeMillis() + waitMs;
+                    while (!syncDone) {
+                        long rem = deadline - System.currentTimeMillis();
+                        if (rem <= 0) break;
+                        try { syncLock.wait(rem); } catch (InterruptedException e) { break; }
+                    }
+                    boolean timedOut = !syncDone;
+                    syncMode = false;
+                    String rawInfo = syncLatestRawInfo;
+                    if (rawInfo != null && syncBestLine == null) {
+                        syncBestLine = parseUciInfoLine(rawInfo, turn);
+                    }
+                    if (timedOut) {
+                        logEval("SF_TIMEOUT attempt=" + (attempt + 1) + " cmd=\"" + goCmd + "\" after " + waitMs + "ms; stopping & recovering");
+                        sendNativeUci("stop");
+                        synchronized (searchStateLock) {
+                            long stopEnd = System.currentTimeMillis() + 1200L;
+                            while (searchRunning) {
+                                long r = stopEnd - System.currentTimeMillis();
+                                if (r <= 0) { searchRunning = false; break; }
+                                try { searchStateLock.wait(r); } catch (InterruptedException e) { break; }
+                            }
+                        }
+                        if (!waitReadyOkLocked(1500L)) {
+                            recoverNativeEngineLocked();
+                        }
+                        if (syncBestLine == null && (syncBestMove == null || syncBestMove.isEmpty())) {
+                            continue;
                         }
                     }
-                    if (!waitReadyOkLocked(1500L)) {
-                        recoverNativeEngineLocked();
+                    long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
+                    int reachedDepth = syncBestLine != null ? syncBestLine.depth : 0;
+                    long nps = syncBestLine != null ? syncBestLine.nps : 0L;
+                    logEval("SF_EVAL id=" + mySearchId + " cmd=\"" + goCmd + "\" elapsedMs=" + elapsedMs
+                            + " depth=" + reachedDepth + " nps=" + nps + " bestmove=" + syncBestMove);
+                    if (syncBestLine != null) return syncBestLine;
+                    if (syncBestMove != null && !syncBestMove.isEmpty()) {
+                        AnalysisLine fallback = new AnalysisLine();
+                        fallback.depth = reachedDepth;
+                        fallback.multipv = 1;
+                        fallback.bestMoveUci = syncBestMove;
+                        fallback.scoreCp = 0;
+                        return fallback;
                     }
                 }
-                long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
-                int reachedDepth = syncBestLine != null ? syncBestLine.depth : 0;
-                long nps = syncBestLine != null ? syncBestLine.nps : 0L;
-                logEval("SF_EVAL id=" + mySearchId + " cmd=\"" + goCmd + "\" elapsedMs=" + elapsedMs
-                        + " depth=" + reachedDepth + " nps=" + nps + " bestmove=" + syncBestMove);
-                if (syncBestLine != null) return syncBestLine;
-                if (syncBestMove != null && !syncBestMove.isEmpty()) {
-                    AnalysisLine fallback = new AnalysisLine();
-                    fallback.depth = reachedDepth;
-                    fallback.multipv = 1;
-                    fallback.bestMoveUci = syncBestMove;
-                    fallback.scoreCp = 0;
-                    return fallback;
-                }
+                return null;
             }
         }
         // Fallback: Java alpha-beta evaluation

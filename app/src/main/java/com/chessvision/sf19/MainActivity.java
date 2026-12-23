@@ -161,9 +161,14 @@ public class MainActivity extends Activity {
     private static final int REVIEW_DONE = 3;
     private int reviewUiState = REVIEW_NONE;
     private volatile boolean reviewCancelRequested = false;
+    private volatile boolean reviewPaused = false;
+    private final Object reviewPauseLock = new Object();
     private final java.util.concurrent.atomic.AtomicLong reviewSessionSeq = new java.util.concurrent.atomic.AtomicLong(0);
     private boolean reviewInBackground = false;
     private int reviewProgressPct = 0;
+    private int reviewCompletedPlies = 0;
+    private int reviewTotalPlies = 0;
+    private int reviewFailedPlies = 0;
     private String reviewBannerText = "";
     private boolean quickUseTime = false;
     private int quickDepth = 18;
@@ -177,7 +182,7 @@ public class MainActivity extends Activity {
 
     private char editorSelectedPiece = 'P';
     private String engineStatusText = "Starting Stockfish 19…";
-    private String versionName = "2.9.0";
+    private String versionName = "2.9.1";
 
     // UI Views
     private FrameLayout rootFrame;
@@ -263,7 +268,13 @@ public class MainActivity extends Activity {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        this.renderedReviewBarState = -1;
+        this.reviewPctView = null;
         buildUi();
+        if (this.reviewUiState == REVIEW_RUNNING && this.reviewBanner != null && this.reviewBannerTextView != null) {
+            this.reviewBannerTextView.setText(this.reviewBannerText);
+            this.reviewBanner.setVisibility(View.VISIBLE);
+        }
         refreshAllUi();
         triggerAnalysisIfActive();
     }
@@ -3233,19 +3244,49 @@ public class MainActivity extends Activity {
             this.reviewPctView = pctView;
             pctView.setText(this.reviewProgressPct + "%");
             pctView.setTextColor(Color.parseColor("#FFD54F"));
-            pctView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            pctView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
             pctView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
             pctView.setGravity(Gravity.CENTER);
             pctView.setBackground(M3Expressive.roundedSurfaceWithStroke(
                     this, M3Expressive.surfaceLow(), Color.parseColor("#FFD54F"), 1.5f, 21f));
-            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(48), dp(42));
-            plp.rightMargin = dp(8);
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(46), dp(42));
+            plp.rightMargin = dp(6);
             this.gameReviewBar.addView(pctView, plp);
 
+            TextView pauseBtn = new TextView(this);
+            pauseBtn.setText(this.reviewPaused ? "▶ Resume" : "⏸ Pause");
+            pauseBtn.setTextColor(Color.WHITE);
+            pauseBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            pauseBtn.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+            pauseBtn.setGravity(Gravity.CENTER);
+            pauseBtn.setSingleLine(true);
+            pauseBtn.setBackground(M3Expressive.rippleSurface(this,
+                    this.reviewPaused ? Color.parseColor("#2E7D32") : M3Expressive.surfaceHigh(),
+                    Color.argb(60, 255, 255, 255), 22f));
+            pauseBtn.setOnClickListener(v -> {
+                this.reviewPaused = !this.reviewPaused;
+                if (this.reviewPaused) {
+                    if (this.engine != null) this.engine.stopAnalysis();
+                    if (this.reviewBannerTextView != null) {
+                        this.reviewBannerTextView.setText("Paused at move " + this.reviewCompletedPlies + "/"
+                                + this.reviewTotalPlies + " (" + this.reviewProgressPct + "%)");
+                    }
+                } else {
+                    synchronized (this.reviewPauseLock) {
+                        this.reviewPauseLock.notifyAll();
+                    }
+                }
+                this.renderedReviewBarState = -1;
+                renderGameReviewBar();
+            });
+            LinearLayout.LayoutParams pslp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+            pslp.rightMargin = dp(6);
+            this.gameReviewBar.addView(pauseBtn, pslp);
+
             TextView bgBtn = new TextView(this);
-            bgBtn.setText(this.reviewInBackground ? "⏳ Analyzing…" : "⊟ Do in background");
+            bgBtn.setText(this.reviewInBackground ? "⏳ BG…" : "⊟ BG");
             bgBtn.setTextColor(Color.WHITE);
-            bgBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            bgBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
             bgBtn.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
             bgBtn.setGravity(Gravity.CENTER);
             bgBtn.setSingleLine(true);
@@ -3256,28 +3297,33 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "Continuing analysis in background…", Toast.LENGTH_SHORT).show();
                 renderGameReviewBar();
             });
-            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, dp(42), 1.2f);
-            blp.rightMargin = dp(8);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, dp(42), 0.85f);
+            blp.rightMargin = dp(6);
             this.gameReviewBar.addView(bgBtn, blp);
 
             TextView stopBtn = new TextView(this);
             stopBtn.setText("■ Stop");
             stopBtn.setTextColor(M3Expressive.onSurface());
-            stopBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            stopBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
             stopBtn.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
             stopBtn.setGravity(Gravity.CENTER);
+            stopBtn.setSingleLine(true);
             stopBtn.setBackground(M3Expressive.roundedSurfaceWithStroke(
                     this, M3Expressive.surfaceLow(), M3Expressive.outlineVariant(), 1f, 22f));
             stopBtn.setOnClickListener(v -> {
                 this.reviewCancelRequested = true;
+                this.reviewPaused = false;
+                synchronized (this.reviewPauseLock) {
+                    this.reviewPauseLock.notifyAll();
+                }
                 this.reviewSessionSeq.incrementAndGet();
                 if (this.engine != null) this.engine.setReportActive(false);
                 this.reviewUiState = REVIEW_SETUP;
                 if (this.reviewBanner != null) this.reviewBanner.setVisibility(View.GONE);
                 renderGameReviewBar();
-                Toast.makeText(this, "Game analysis stopped", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Game analysis cancelled", Toast.LENGTH_SHORT).show();
             });
-            this.gameReviewBar.addView(stopBtn, new LinearLayout.LayoutParams(0, dp(42), 0.9f));
+            this.gameReviewBar.addView(stopBtn, new LinearLayout.LayoutParams(0, dp(42), 0.8f));
         } else if (this.reviewUiState == REVIEW_DONE && this.lastReport != null) {
             this.gameReviewBar.setOrientation(LinearLayout.VERTICAL);
 
@@ -3937,14 +3983,18 @@ public class MainActivity extends Activity {
         this.analysisRunning = false;
         if (this.engine != null) this.engine.setReportActive(true);
         this.reviewCancelRequested = false;
+        this.reviewPaused = false;
         final long sessionId = this.reviewSessionSeq.incrementAndGet();
         this.reviewInBackground = false;
         this.reviewUiState = REVIEW_RUNNING;
         this.reviewProgressPct = 0;
+        this.reviewCompletedPlies = 0;
+        this.reviewTotalPlies = movesCopy.size();
+        this.reviewFailedPlies = 0;
 
         this.reviewBannerText = useTime
-                ? String.format(Locale.US, "Game is being analyzed by time: %s/move, %d engine lines", formatSecondsValue(targetTimeMs), linesCount)
-                : String.format(Locale.US, "Game is being analyzed by depth: %d depth/move, %d engine lines", targetDepth, linesCount);
+                ? String.format(Locale.US, "Analyzing 0/%d moves · Time %s/move, %d lines", movesCopy.size(), formatSecondsValue(targetTimeMs), linesCount)
+                : String.format(Locale.US, "Analyzing 0/%d moves · Depth %d, %d lines", movesCopy.size(), targetDepth, linesCount);
         if (this.reviewBanner != null && this.reviewBannerTextView != null) {
             this.reviewBannerTextView.setText(this.reviewBannerText);
             this.reviewBanner.setVisibility(View.VISIBLE);
@@ -3978,6 +4028,11 @@ public class MainActivity extends Activity {
 
                 StockfishEngine.AnalysisLine carriedLine = null;
                 for (int i = 0; i < total; i++) {
+                    synchronized (this.reviewPauseLock) {
+                        while (this.reviewPaused && !this.reviewCancelRequested && this.reviewSessionSeq.get() == sessionId) {
+                            try { this.reviewPauseLock.wait(500L); } catch (InterruptedException e) { break; }
+                        }
+                    }
                     if (reviewCancelRequested || reviewSessionSeq.get() != sessionId) return;
                     String uci = movesCopy.get(i);
                     boolean white = sim.isWhiteTurn();
@@ -3998,12 +4053,6 @@ public class MainActivity extends Activity {
                             ? carriedLine
                             : engine.evaluatePositionSync(fenBefore, evalD, evalT, useTime, linesCount);
                     if (reviewCancelRequested || reviewSessionSeq.get() != sessionId) return;
-                    String bestUci = (bestBefore != null && bestBefore.bestMoveUci != null) ? bestBefore.bestMoveUci : uci;
-                    String bestSan = sim.uciToSan(bestUci);
-                    String bestPv = (bestBefore != null && bestBefore.pv != null) ? bestBefore.pv : bestUci;
-                    int evalBefore = (bestBefore != null && bestBefore.scoreMate != null)
-                            ? (bestBefore.scoreMate > 0 ? 1500 : -1500)
-                            : ((bestBefore != null && bestBefore.scoreCp != null) ? bestBefore.scoreCp : prevCp);
 
                     String playedSan = sim.uciToSan(uci);
                     sim.makeUciMove(uci);
@@ -4011,9 +4060,38 @@ public class MainActivity extends Activity {
                     StockfishEngine.AnalysisLine afterLine = engine.evaluatePositionSync(sim.getFen(), evalD, evalT, useTime, linesCount);
                     if (reviewCancelRequested || reviewSessionSeq.get() != sessionId) return;
                     carriedLine = afterLine;
-                    int evalAfter = (afterLine != null && afterLine.scoreMate != null)
+
+                    final int completed = i + 1;
+                    final int pct = (completed == total) ? 100 : Math.min(99, (completed * 100) / total);
+
+                    if (bestBefore == null || afterLine == null) {
+                        this.reviewFailedPlies++;
+                        final int fFailed = this.reviewFailedPlies;
+                        final String fUciSkip = uci;
+                        uiHandler.post(() -> {
+                            if (reviewCancelRequested || reviewSessionSeq.get() != sessionId || isFinishing() || isDestroyed()) return;
+                            if (game.makeUciMove(fUciSkip)) playedUci.add(fUciSkip);
+                            reviewCompletedPlies = completed;
+                            reviewProgressPct = pct;
+                            if (reviewBannerTextView != null) {
+                                reviewBannerTextView.setText("Analyzing move " + completed + "/" + total + " (" + playedSan + ") · "
+                                        + pct + "% (" + fFailed + " skipped)");
+                            }
+                            renderGameReviewBar();
+                        });
+                        continue;
+                    }
+
+                    String bestUci = bestBefore.bestMoveUci != null ? bestBefore.bestMoveUci : uci;
+                    String bestSan = uci.equalsIgnoreCase(bestUci) ? playedSan : bestUci;
+                    String bestPv = bestBefore.pv != null ? bestBefore.pv : bestUci;
+                    int evalBefore = bestBefore.scoreMate != null
+                            ? (bestBefore.scoreMate > 0 ? 1500 : -1500)
+                            : (bestBefore.scoreCp != null ? bestBefore.scoreCp : prevCp);
+
+                    int evalAfter = afterLine.scoreMate != null
                             ? (afterLine.scoreMate > 0 ? 1500 : -1500)
-                            : ((afterLine != null && afterLine.scoreCp != null) ? afterLine.scoreCp : evalBefore);
+                            : (afterLine.scoreCp != null ? afterLine.scoreCp : evalBefore);
 
                     int evalBeforeMover = white ? evalBefore : -evalBefore;
                     int evalAfterMover = white ? evalAfter : -evalAfter;
@@ -4023,7 +4101,7 @@ public class MainActivity extends Activity {
                             onlyOne, evalBeforeMover, evalAfterMover);
 
                     GameAnalyzer.MoveReport mr = new GameAnalyzer.MoveReport();
-                    mr.ply = i + 1;
+                    mr.ply = completed;
                     mr.whiteMove = white;
                     mr.fenBefore = fenBefore;
                     mr.playedSan = playedSan;
@@ -4069,15 +4147,14 @@ public class MainActivity extends Activity {
 
                     prevCp = evalAfter;
 
-                    final int pct = ((i + 1) * 100) / total;
                     final int fEval = evalAfter;
-                    final int fDepth = afterLine != null && afterLine.depth > 0 ? afterLine.depth : evalD;
+                    final int fDepth = afterLine.depth > 0 ? afterLine.depth : evalD;
                     final String fUci = uci;
                     final String fBest = bestUci;
                     final GameAnalyzer.MoveReport fMr = mr;
+                    final int fFailed = this.reviewFailedPlies;
                     uiHandler.post(() -> {
                         if (reviewCancelRequested || reviewSessionSeq.get() != sessionId || isFinishing() || isDestroyed()) return;
-                        int[] fr = ChessGame.parseSq(fUci.substring(0, 2));
                         int[] to = ChessGame.parseSq(fUci.substring(2, 4));
                         if (game.makeUciMove(fUci)) {
                             playedUci.add(fUci);
@@ -4090,7 +4167,12 @@ public class MainActivity extends Activity {
                             }
                         }
                         evalBarView.setEval(fEval, null, fDepth);
+                        reviewCompletedPlies = completed;
                         reviewProgressPct = pct;
+                        if (!reviewPaused && reviewBannerTextView != null) {
+                            String errSuffix = fFailed > 0 ? (" · " + fFailed + " skipped") : "";
+                            reviewBannerTextView.setText("Analyzing move " + completed + "/" + total + " (" + playedSan + ") · " + pct + "%" + errSuffix);
+                        }
                         renderGameReviewBar();
                         long nowUi = System.currentTimeMillis();
                         if (pct == 100 || nowUi - lastReviewUiDrawMs >= 140) {
@@ -4113,6 +4195,7 @@ public class MainActivity extends Activity {
                 pgn.append(sim.getGameResult());
                 rep.annotatedPgn = pgn.toString().trim();
 
+                final int fFailedTotal = this.reviewFailedPlies;
                 uiHandler.post(() -> {
                     if (reviewCancelRequested || reviewSessionSeq.get() != sessionId || isFinishing() || isDestroyed()) return;
                     lastReport = rep;
@@ -4120,6 +4203,9 @@ public class MainActivity extends Activity {
                     if (reviewBanner != null) reviewBanner.setVisibility(View.GONE);
                     evalGraphView.setEvals(rep.evalGraphCp);
                     refreshAllUi();
+                    if (fFailedTotal > 0) {
+                        Toast.makeText(this, "Completed with " + fFailedTotal + " skipped position(s)", Toast.LENGTH_LONG).show();
+                    }
                     if (!reviewInBackground) {
                         showFullGameReportSheet(rep);
                     } else {

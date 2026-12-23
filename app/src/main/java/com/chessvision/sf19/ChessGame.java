@@ -1073,6 +1073,7 @@ public class ChessGame {
 
     public boolean loadPgn(String pgn) {
         if (pgn == null || pgn.trim().isEmpty()) return false;
+        pgn = pgn.replace("\uFEFF", "");
         reset();
         StringBuilder body = new StringBuilder();
         String fenHeader = null;
