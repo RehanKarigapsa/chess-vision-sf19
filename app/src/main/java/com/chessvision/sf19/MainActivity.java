@@ -182,7 +182,7 @@ public class MainActivity extends Activity {
 
     private char editorSelectedPiece = 'P';
     private String engineStatusText = "Starting Stockfish 19…";
-    private String versionName = "2.9.1";
+    private String versionName = "2.9.2";
 
     // UI Views
     private FrameLayout rootFrame;
@@ -190,6 +190,8 @@ public class MainActivity extends Activity {
     private TextView engineChipView;
     private HorizontalScrollView moveStripScroll;
     private LinearLayout moveStripContainer;
+    private int renderedStripPlies = 0;
+    private TextView lastMovePill = null;
     private LinearLayout continuationRow;
     private TextView topPlayerView;
     private TextView bottomPlayerView;
@@ -270,6 +272,8 @@ public class MainActivity extends Activity {
         super.onConfigurationChanged(newConfig);
         this.renderedReviewBarState = -1;
         this.reviewPctView = null;
+        this.renderedStripPlies = 0;
+        this.lastMovePill = null;
         buildUi();
         if (this.reviewUiState == REVIEW_RUNNING && this.reviewBanner != null && this.reviewBannerTextView != null) {
             this.reviewBannerTextView.setText(this.reviewBannerText);
@@ -411,7 +415,7 @@ public class MainActivity extends Activity {
         this.maxDepth = prefs.getInt(KEY_DEPTH, 16);
         this.moveTimeMs = prefs.getInt(KEY_MOVETIME, 0);
         this.threads = prefs.getInt(KEY_THREADS, 4);
-        this.hashMb = prefs.getInt(KEY_HASH, 32);
+        this.hashMb = prefs.getInt(KEY_HASH, 64);
         this.multiPv = prefs.getInt(KEY_MULTIPV, 2);
         this.boardTheme = prefs.getInt(KEY_THEME, ChessBoardView.THEME_WOOD);
         this.pieceStyle = prefs.getInt(KEY_PIECE_STYLE, ChessBoardView.PIECE_CLASSIC);
@@ -1927,9 +1931,11 @@ public class MainActivity extends Activity {
     }
 
     private void renderMoveStrip() {
-        this.moveStripContainer.removeAllViews();
         List<String> sans = this.game.getSanHistory();
         if (sans.isEmpty()) {
+            this.moveStripContainer.removeAllViews();
+            this.renderedStripPlies = 0;
+            this.lastMovePill = null;
             TextView empty = new TextView(this);
             empty.setText(this.game.getGameStatusText());
             empty.setTextColor(M3Expressive.onSurfaceVariant());
@@ -1937,7 +1943,25 @@ public class MainActivity extends Activity {
             this.moveStripContainer.addView(empty);
             return;
         }
-        for (int i = 0; i < sans.size(); i++) {
+        int startIdx;
+        if (this.renderedStripPlies > 0 && sans.size() >= this.renderedStripPlies
+                && this.moveStripContainer.getChildCount() > 0) {
+            if (sans.size() == this.renderedStripPlies) {
+                return;
+            }
+            if (this.lastMovePill != null) {
+                this.lastMovePill.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL));
+                this.lastMovePill.setTextColor(M3Expressive.onSurface());
+                this.lastMovePill.setBackground(null);
+            }
+            startIdx = this.renderedStripPlies;
+        } else {
+            this.moveStripContainer.removeAllViews();
+            this.renderedStripPlies = 0;
+            this.lastMovePill = null;
+            startIdx = 0;
+        }
+        for (int i = startIdx; i < sans.size(); i++) {
             if (i % 2 == 0) {
                 TextView num = new TextView(this);
                 num.setText(((i / 2) + 1) + ". ");
@@ -1954,12 +1978,14 @@ public class MainActivity extends Activity {
             pill.setPadding(dp(8), dp(2), dp(8), dp(2));
             if (isCurrent) {
                 pill.setBackground(M3Expressive.roundedSurface(this, M3Expressive.primaryContainer(), 999f));
+                this.lastMovePill = pill;
             }
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.rightMargin = dp(5);
             this.moveStripContainer.addView(pill, lp);
         }
+        this.renderedStripPlies = sans.size();
         this.moveStripScroll.post(() -> this.moveStripScroll.fullScroll(View.FOCUS_RIGHT));
     }
 

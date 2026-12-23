@@ -63,7 +63,7 @@ public class StockfishEngine {
     private int moveTimeMs = 0; // 0 = depth-based
     private int multiPv = 3;
     private int threads = 4;
-    private int hashMb = 32;
+    private int hashMb = 64;
     private boolean chess960 = false;
     private String customBinaryPath = null;
     private String engineName = "Stockfish 19";
