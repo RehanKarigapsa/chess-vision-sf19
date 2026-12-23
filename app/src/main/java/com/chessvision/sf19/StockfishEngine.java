@@ -184,9 +184,16 @@ public class StockfishEngine {
     private volatile String syncBestMove = "";
 
     public AnalysisLine evaluatePositionSync(String fen, int evalDepth, int movetimeMs) {
+        return evaluatePositionSync(fen, evalDepth, movetimeMs, movetimeMs > 0 && evalDepth <= 0, 1);
+    }
+
+    public AnalysisLine evaluatePositionSync(String fen, int evalDepth, int movetimeMs, boolean useTime, int reqMultiPv) {
         if (!isValidFen(fen)) return null;
         String[] parts = fen.trim().split("\\s+");
         String turn = parts.length > 1 ? parts[1] : "w";
+        int clampedDepth = Math.max(1, Math.min(30, evalDepth));
+        int clampedTimeMs = Math.max(50, movetimeMs);
+        int clampedPv = Math.max(1, Math.min(5, reqMultiPv));
 
         if (nativeReady) {
             synchronized (syncLock) {
@@ -196,10 +203,17 @@ public class StockfishEngine {
                 syncMode = true;
                 currentTurn = turn;
                 sendNativeUci("stop");
-                sendNativeUci("setoption name MultiPV value 1");
+                sendNativeUci("setoption name MultiPV value " + clampedPv);
                 sendNativeUci("position fen " + fen);
-                sendNativeUci("go depth " + Math.max(4, Math.min(20, evalDepth)) + " movetime " + Math.max(100, movetimeMs));
-                long deadline = System.currentTimeMillis() + movetimeMs + 1500L;
+                long waitMs;
+                if (useTime) {
+                    sendNativeUci("go movetime " + clampedTimeMs);
+                    waitMs = clampedTimeMs + 2000L;
+                } else {
+                    sendNativeUci("go depth " + clampedDepth);
+                    waitMs = Math.max(10000L, clampedDepth * 1500L);
+                }
+                long deadline = System.currentTimeMillis() + waitMs;
                 while (!syncDone) {
                     long rem = deadline - System.currentTimeMillis();
                     if (rem <= 0) break;
@@ -210,7 +224,7 @@ public class StockfishEngine {
                 if (syncBestLine != null) return syncBestLine;
                 if (syncBestMove != null && !syncBestMove.isEmpty()) {
                     AnalysisLine fallback = new AnalysisLine();
-                    fallback.depth = evalDepth;
+                    fallback.depth = clampedDepth;
                     fallback.multipv = 1;
                     fallback.bestMoveUci = syncBestMove;
                     fallback.scoreCp = 0;

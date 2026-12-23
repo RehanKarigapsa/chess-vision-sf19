@@ -70,6 +70,10 @@ public class ChessGame {
     private String headerEvent = "Chess Vision SF19";
     private String headerWhite = "White";
     private String headerBlack = "Black";
+    private String headerWhiteElo = "";
+    private String headerBlackElo = "";
+    private String headerResult = "*";
+    private String initialFen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
     private Move lastMove = null;
 
     public ChessGame() {
@@ -90,7 +94,34 @@ public class ChessGame {
 
     public void reset() {
         this.chess960 = false;
-        loadFen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+        this.headerEvent = "Chess Vision SF19";
+        this.headerWhite = "White";
+        this.headerBlack = "Black";
+        this.headerWhiteElo = "";
+        this.headerBlackElo = "";
+        this.headerResult = "*";
+        this.initialFen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        loadFen(this.initialFen);
+    }
+
+    public void resetToStartPreservingHeaders() {
+        String ev = this.headerEvent;
+        String wh = this.headerWhite;
+        String bl = this.headerBlack;
+        String we = this.headerWhiteElo;
+        String be = this.headerBlackElo;
+        String res = this.headerResult;
+        String init = this.initialFen;
+        boolean c960 = this.chess960;
+        loadFen(init != null && !init.isEmpty() ? init : "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+        this.chess960 = c960;
+        this.headerEvent = ev;
+        this.headerWhite = wh;
+        this.headerBlack = bl;
+        this.headerWhiteElo = we;
+        this.headerBlackElo = be;
+        this.headerResult = res;
+        this.initialFen = init;
     }
 
     public boolean isChess960() {
@@ -477,6 +508,10 @@ public class ChessGame {
     public String getHeaderEvent() { return headerEvent; }
     public String getHeaderWhite() { return headerWhite; }
     public String getHeaderBlack() { return headerBlack; }
+    public String getHeaderWhiteElo() { return headerWhiteElo; }
+    public String getHeaderBlackElo() { return headerBlackElo; }
+    public String getHeaderResult() { return headerResult; }
+    public String getInitialFen() { return initialFen; }
 
     public void setMoveComment(int plyIdx, String comment) {
         if (plyIdx >= 0 && plyIdx < moveComments.size()) {
@@ -1046,12 +1081,16 @@ public class ChessGame {
                 if (t.startsWith("[Event \"") && t.endsWith("\"]")) headerEvent = t.substring(8, t.length() - 2);
                 else if (t.startsWith("[White \"") && t.endsWith("\"]")) headerWhite = t.substring(8, t.length() - 2);
                 else if (t.startsWith("[Black \"") && t.endsWith("\"]")) headerBlack = t.substring(8, t.length() - 2);
+                else if (t.startsWith("[WhiteElo \"") && t.endsWith("\"]")) headerWhiteElo = t.substring(11, t.length() - 2);
+                else if (t.startsWith("[BlackElo \"") && t.endsWith("\"]")) headerBlackElo = t.substring(11, t.length() - 2);
+                else if (t.startsWith("[Result \"") && t.endsWith("\"]")) headerResult = t.substring(9, t.length() - 2);
                 else if (t.startsWith("[FEN \"") && t.endsWith("\"]")) fenHeader = t.substring(6, t.length() - 2);
                 continue;
             }
             body.append(' ').append(t);
         }
         if (fenHeader != null) {
+            this.initialFen = fenHeader;
             loadFen(fenHeader);
         }
         String raw = body.toString().replaceAll("\\{[^}]*\\}", " ");
@@ -1067,7 +1106,10 @@ public class ChessGame {
         for (String tok : clean.toString().trim().split("\\s+")) {
             if (tok.isEmpty()) continue;
             if (tok.matches("\\d+\\.+") || tok.startsWith("$")) continue;
-            if ("1-0".equals(tok) || "0-1".equals(tok) || "1/2-1/2".equals(tok) || "*".equals(tok)) break;
+            if ("1-0".equals(tok) || "0-1".equals(tok) || "1/2-1/2".equals(tok) || "*".equals(tok)) {
+                if ("*".equals(headerResult)) headerResult = tok;
+                break;
+            }
             String san = tok.replaceFirst("^\\d+\\.+", "");
             if (san.isEmpty()) continue;
             if (makeSanMove(san)) {

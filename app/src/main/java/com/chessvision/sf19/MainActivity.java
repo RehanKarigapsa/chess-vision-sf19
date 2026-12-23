@@ -91,6 +91,14 @@ public class MainActivity extends Activity {
     private static final String KEY_ASSIST_HINTS = "assist_hints";
     private static final String KEY_ASSIST_FEEDBACK = "assist_feedback";
     private static final String KEY_ARCHIVE = "games_archive";
+    private static final String KEY_QUICK_USE_TIME = "quick_use_time";
+    private static final String KEY_QUICK_DEPTH = "quick_depth";
+    private static final String KEY_QUICK_TIME_MS = "quick_time_ms";
+    private static final String KEY_DEEP_USE_TIME = "deep_use_time";
+    private static final String KEY_DEEP_DEPTH = "deep_depth";
+    private static final String KEY_DEEP_TIME_MS = "deep_time_ms";
+    private static final String KEY_DEEP_LINES = "deep_lines";
+    private static final String KEY_SMART_ANALYSIS = "smart_analysis";
 
     private static final int MODE_ANALYSIS = 0;
     private static final int MODE_PLAY_BOT = 1;
@@ -157,17 +165,18 @@ public class MainActivity extends Activity {
     private int reviewProgressPct = 0;
     private String reviewBannerText = "";
     private boolean quickUseTime = false;
-    private int quickDepth = 14;
+    private int quickDepth = 18;
     private int quickTimeMs = 500;
-    private boolean deepUseTime = true;
+    private boolean deepUseTime = false;
     private int deepTimeMs = 1200;
-    private int deepDepth = 18;
+    private int deepDepth = 24;
     private int deepEngineLines = 1;
     private boolean smartAnalysis = false;
+    private AlertDialog currentReportDialog = null;
 
     private char editorSelectedPiece = 'P';
     private String engineStatusText = "Starting Stockfish 19…";
-    private String versionName = "2.5.0";
+    private String versionName = "2.6.0";
 
     // UI Views
     private FrameLayout rootFrame;
@@ -243,6 +252,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        setIntent(intent);
         handleIncomingIntent(intent);
     }
 
@@ -265,22 +275,86 @@ public class MainActivity extends Activity {
 
     private void handleIncomingIntent(Intent intent) {
         if (intent == null) return;
-        if (Intent.ACTION_SEND.equals(intent.getAction())) {
-            String txt = intent.getStringExtra(Intent.EXTRA_TEXT);
-            if (txt != null && !txt.trim().isEmpty()) {
-                if (loadPgnOrFen(txt)) {
-                    Toast.makeText(this, "Imported shared game/position", Toast.LENGTH_SHORT).show();
-                }
+        String action = intent.getAction();
+        String txt = null;
+        if (Intent.ACTION_SEND.equals(action)) {
+            txt = intent.getStringExtra(Intent.EXTRA_TEXT);
+            if (txt == null || txt.trim().isEmpty()) {
+                android.net.Uri streamUri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+                if (streamUri != null) txt = readTextFromUri(streamUri);
             }
-        } else if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) {
-            try (InputStream is = getContentResolver().openInputStream(intent.getData())) {
-                String txt = readAllStream(is);
-                if (txt != null && !txt.trim().isEmpty() && loadPgnOrFen(txt)) {
-                    Toast.makeText(this, "Opened PGN file", Toast.LENGTH_SHORT).show();
-                }
-            } catch (Exception e) {
-                Toast.makeText(this, "Could not open file: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+        } else if (Intent.ACTION_VIEW.equals(action) && intent.getData() != null) {
+            txt = readTextFromUri(intent.getData());
+        }
+        if (txt != null && !txt.trim().isEmpty()) {
+            openSharedPgnInAnalyzeGame(txt);
+        }
+    }
+
+    private String readTextFromUri(android.net.Uri uri) {
+        if (uri == null) return null;
+        try (InputStream is = getContentResolver().openInputStream(uri)) {
+            return readAllStream(is);
+        } catch (Exception e) {
+            Toast.makeText(this, "Could not open file: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+            return null;
+        }
+    }
+
+    private void openSharedPgnInAnalyzeGame(String raw) {
+        String txt = raw == null ? "" : raw.trim();
+        if (txt.isEmpty()) return;
+
+        // Clean up any existing floating window, drawer, report dialog, or running review
+        this.reviewCancelRequested = true;
+        this.analysisRunning = false;
+        this.eveRunning = false;
+        this.retryActive = false;
+        if (this.engine != null) this.engine.stopAnalysis();
+        if (this.drawerOpen) setDrawerOpen(false);
+        if (this.currentReportDialog != null && this.currentReportDialog.isShowing()) {
+            this.currentReportDialog.dismiss();
+            this.currentReportDialog = null;
+        }
+        try {
+            stopService(new Intent(this, ScreenCaptureService.class));
+        } catch (Exception ignored) {}
+
+        // If multi-game PGN, take the first game directly so we never show an import popup
+        List<String> multi = ChessGame.splitPgnGames(txt);
+        String single = multi.isEmpty() ? txt : multi.get(0);
+
+        boolean loaded;
+        if (single.contains("/") && !single.contains("[") && this.game.loadFen(single)) {
+            this.engine.setChess960(this.game.isChess960());
+            this.playedUci.clear();
+            this.forwardUci.clear();
+            loaded = true;
+        } else {
+            loaded = this.game.loadPgn(single);
+            if (loaded) {
+                this.engine.setChess960(this.game.isChess960());
+                this.playedUci.clear();
+                this.playedUci.addAll(this.game.getUciHistory());
+                this.forwardUci.clear();
             }
+        }
+
+        if (!loaded) {
+            Toast.makeText(this, "Could not parse shared PGN", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        // Switch to Analyze Game (drawer index 2), show Quick/Deep Report buttons, and start Quick Report
+        setAppMode(MODE_ANALYSIS, 2);
+        this.lastReport = null;
+        this.reviewUiState = REVIEW_SETUP;
+        this.reviewInBackground = false;
+        this.reviewProgressPct = 0;
+        if (!this.playedUci.isEmpty()) {
+            startLiveGameReview(false);
+        } else {
+            refreshAllUi();
         }
     }
 
@@ -314,6 +388,14 @@ public class MainActivity extends Activity {
         this.animSpeedMs = prefs.getInt(KEY_ANIM_SPEED, 140);
         this.assistHints = prefs.getBoolean(KEY_ASSIST_HINTS, true);
         this.assistFeedback = prefs.getBoolean(KEY_ASSIST_FEEDBACK, true);
+        this.quickUseTime = prefs.getBoolean(KEY_QUICK_USE_TIME, false);
+        this.quickDepth = Math.max(1, Math.min(30, prefs.getInt(KEY_QUICK_DEPTH, 18)));
+        this.quickTimeMs = Math.max(50, prefs.getInt(KEY_QUICK_TIME_MS, 500));
+        this.deepUseTime = prefs.getBoolean(KEY_DEEP_USE_TIME, false);
+        this.deepDepth = Math.max(1, Math.min(30, prefs.getInt(KEY_DEEP_DEPTH, 24)));
+        this.deepTimeMs = Math.max(50, prefs.getInt(KEY_DEEP_TIME_MS, 1200));
+        this.deepEngineLines = Math.max(1, Math.min(5, prefs.getInt(KEY_DEEP_LINES, 1)));
+        this.smartAnalysis = prefs.getBoolean(KEY_SMART_ANALYSIS, false);
 
         this.soundManager = new SoundFeedbackManager(this);
         this.soundManager.setSoundEnabled(this.soundEnabled);
@@ -1771,8 +1853,24 @@ public class MainActivity extends Activity {
     private void updatePlayerLabels() {
         int bal = this.game.getMaterialBalance();
         boolean wTurn = this.game.isWhiteTurn();
-        String wLabel = (wTurn ? "● " : "○ ") + "White" + (bal > 0 ? "  +" + bal : "");
-        String bLabel = (!wTurn ? "● " : "○ ") + "Black" + (bal < 0 ? "  +" + (-bal) : "");
+        String wName = this.game.getHeaderWhite();
+        String bName = this.game.getHeaderBlack();
+        String wElo = this.game.getHeaderWhiteElo();
+        String bElo = this.game.getHeaderBlackElo();
+        String res = this.game.getHeaderResult();
+
+        StringBuilder wSb = new StringBuilder(wTurn ? "● " : "○ ").append(wName);
+        if (wElo != null && !wElo.isEmpty() && !"?".equals(wElo)) wSb.append(" (").append(wElo).append(")");
+        if ("1-0".equals(res)) wSb.append("  🏆");
+        if (bal > 0) wSb.append("  +").append(bal);
+
+        StringBuilder bSb = new StringBuilder(!wTurn ? "● " : "○ ").append(bName);
+        if (bElo != null && !bElo.isEmpty() && !"?".equals(bElo)) bSb.append(" (").append(bElo).append(")");
+        if ("0-1".equals(res)) bSb.append("  🏆");
+        if (bal < 0) bSb.append("  +").append(-bal);
+
+        String wLabel = wSb.toString();
+        String bLabel = bSb.toString();
         if (this.appMode == MODE_PLAY_BOT && this.activeBot != null) {
             if (this.playAsWhite) bLabel += " (" + this.activeBot.name + ")";
             else wLabel += " (" + this.activeBot.name + ")";
@@ -3195,6 +3293,43 @@ public class MainActivity extends Activity {
             countsRow.addView(makeClassBadge("??", blunC, "#EF5350"));
             countsRow.addView(makeClassBadge("🏆", mwC, "#CE93D8"));
             this.gameReviewBar.addView(countsRow);
+
+            LinearLayout reportBtnsRow = new LinearLayout(this);
+            reportBtnsRow.setOrientation(LinearLayout.HORIZONTAL);
+            reportBtnsRow.setPadding(0, dp(8), 0, 0);
+            TextView quickBtn = new TextView(this);
+            quickBtn.setText("⚡ Quick Report");
+            quickBtn.setTextColor(Color.WHITE);
+            quickBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            quickBtn.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+            quickBtn.setGravity(Gravity.CENTER);
+            quickBtn.setSingleLine(true);
+            quickBtn.setPadding(dp(10), dp(8), dp(10), dp(8));
+            quickBtn.setBackground(M3Expressive.rippleSurface(this, accentBlue, Color.argb(60, 255, 255, 255), 20f));
+            quickBtn.setOnClickListener(v -> startLiveGameReview(false));
+            LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(0, dp(38), 1f);
+            qlp.rightMargin = dp(8);
+            reportBtnsRow.addView(quickBtn, qlp);
+
+            TextView deepBtn = new TextView(this);
+            deepBtn.setText("⛶ Deep Report");
+            deepBtn.setTextColor(M3Expressive.onSurface());
+            deepBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            deepBtn.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+            deepBtn.setGravity(Gravity.CENTER);
+            deepBtn.setSingleLine(true);
+            deepBtn.setPadding(dp(10), dp(8), dp(10), dp(8));
+            deepBtn.setBackground(M3Expressive.roundedSurfaceWithStroke(
+                    this, M3Expressive.surfaceLow(), M3Expressive.outlineVariant(), 1f, 20f));
+            deepBtn.setOnClickListener(v -> startLiveGameReview(true));
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(0, dp(38), 1f);
+            dlp.rightMargin = dp(8);
+            reportBtnsRow.addView(deepBtn, dlp);
+
+            TextView gearBtn = makeCircleIconBtn("⚙", M3Expressive.surfaceHigh(), M3Expressive.onSurface());
+            gearBtn.setOnClickListener(v -> showGameAnalysisSettingsDialog());
+            reportBtnsRow.addView(gearBtn, new LinearLayout.LayoutParams(dp(38), dp(38)));
+            this.gameReviewBar.addView(reportBtnsRow);
         }
     }
 
@@ -3226,177 +3361,513 @@ public class MainActivity extends Activity {
         return col;
     }
 
+    private void saveGameAnalysisSettings() {
+        this.prefs.edit()
+                .putBoolean(KEY_QUICK_USE_TIME, this.quickUseTime)
+                .putInt(KEY_QUICK_DEPTH, this.quickDepth)
+                .putInt(KEY_QUICK_TIME_MS, this.quickTimeMs)
+                .putBoolean(KEY_DEEP_USE_TIME, this.deepUseTime)
+                .putInt(KEY_DEEP_DEPTH, this.deepDepth)
+                .putInt(KEY_DEEP_TIME_MS, this.deepTimeMs)
+                .putInt(KEY_DEEP_LINES, this.deepEngineLines)
+                .putBoolean(KEY_SMART_ANALYSIS, this.smartAnalysis)
+                .apply();
+    }
+
+    private static String formatSecondsValue(int ms) {
+        double sec = ms / 1000.0;
+        if (Math.abs(sec - Math.rint(sec)) < 0.001) {
+            return String.format(Locale.US, "%.0fs", sec);
+        }
+        String s = String.format(Locale.US, "%.2f", sec).replaceAll("0+$", "").replaceAll("\\.$", "");
+        return s + "s";
+    }
+
     private void showGameAnalysisSettingsDialog() {
         final int accentBlue = Color.parseColor("#4C8DF6");
+        final int accentBlueContainer = Color.parseColor("#1B2D4B");
+
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(18), dp(16), dp(18), dp(14));
+        root.setPadding(dp(18), dp(16), dp(18), dp(16));
         GradientDrawable rootBg = new GradientDrawable();
         rootBg.setColor(M3Expressive.surfaceContainer());
         rootBg.setCornerRadius(dp(28));
         rootBg.setStroke(dp(1), M3Expressive.outlineVariant());
         root.setBackground(rootBg);
 
+        // Header
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(0, 0, 0, dp(12));
+        header.setPadding(0, 0, 0, dp(14));
+
+        TextView iconBadge = new TextView(this);
+        iconBadge.setText("⚙");
+        iconBadge.setTextColor(accentBlue);
+        iconBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
+        iconBadge.setGravity(Gravity.CENTER);
+        iconBadge.setBackground(M3Expressive.roundedSurface(this, accentBlueContainer, 12f));
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(40), dp(40));
+        iconLp.rightMargin = dp(12);
+        header.addView(iconBadge, iconLp);
+
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
         TextView title = new TextView(this);
         title.setText("Game Analysis Settings");
         title.setTextColor(M3Expressive.onSurface());
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         title.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
-        header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        titleCol.addView(title);
+        TextView subTitle = new TextView(this);
+        subTitle.setText("Choose how deeply your games are analyzed");
+        subTitle.setTextColor(M3Expressive.onSurfaceVariant());
+        subTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        titleCol.addView(subTitle);
+        header.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
         TextView close = new TextView(this);
         close.setText("✕");
         close.setTextColor(M3Expressive.onSurfaceVariant());
         close.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        close.setPadding(dp(8), dp(4), dp(4), dp(4));
         header.addView(close);
         root.addView(header);
 
-        // Quick Report card
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout cardsCol = new LinearLayout(this);
+        cardsCol.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(cardsCol);
+        root.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 1. Quick Report card
         LinearLayout quickCard = new LinearLayout(this);
         quickCard.setOrientation(LinearLayout.VERTICAL);
-        quickCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+        quickCard.setPadding(dp(14), dp(14), dp(14), dp(14));
         quickCard.setBackground(M3Expressive.roundedSurfaceWithStroke(
                 this, M3Expressive.surfaceLow(), M3Expressive.outlineVariant(), 1f, 20f));
+
         TextView qt = new TextView(this);
         qt.setText("⚡ Quick Report");
         qt.setTextColor(M3Expressive.onSurface());
         qt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        qt.setTypeface(Typeface.DEFAULT_BOLD);
+        qt.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
         quickCard.addView(qt);
+
         TextView qs = new TextView(this);
         qs.setText("Fast, reliably spots big mistakes");
         qs.setTextColor(M3Expressive.onSurfaceVariant());
         qs.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        qs.setPadding(0, 0, 0, dp(8));
+        qs.setPadding(0, dp(2), 0, dp(10));
         quickCard.addView(qs);
 
-        TextView qModePill = makeSmallPill(quickUseTime ? "Mode: Time (" + (quickTimeMs / 1000.0) + "s)" : "Mode: Depth",
-                accentBlue, Color.WHITE, null);
-        TextView qValPill = makeSmallPill(quickUseTime ? "Analysis time: " + (quickTimeMs / 1000.0) + "s  ✎" : "Analysis depth: " + quickDepth + "  ✎",
-                M3Expressive.surfaceHigh(), M3Expressive.onSurface(), null);
-        LinearLayout qBtnRow = new LinearLayout(this);
-        qBtnRow.setOrientation(LinearLayout.HORIZONTAL);
-        qBtnRow.addView(qModePill);
-        LinearLayout.LayoutParams qvlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        qvlp.leftMargin = dp(8);
-        qBtnRow.addView(qValPill, qvlp);
-        quickCard.addView(qBtnRow);
-        LinearLayout.LayoutParams qclp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        qclp.bottomMargin = dp(10);
-        root.addView(quickCard, qclp);
+        LinearLayout qSeg = new LinearLayout(this);
+        qSeg.setOrientation(LinearLayout.HORIZONTAL);
+        qSeg.setPadding(dp(3), dp(3), dp(3), dp(3));
+        qSeg.setBackground(M3Expressive.roundedSurface(this, M3Expressive.surfaceHigh(), 22f));
+        TextView qTimeSeg = makeSegOption("Time");
+        TextView qDepthSeg = makeSegOption("Depth");
+        qSeg.addView(qTimeSeg, new LinearLayout.LayoutParams(0, dp(36), 1f));
+        qSeg.addView(qDepthSeg, new LinearLayout.LayoutParams(0, dp(36), 1f));
+        LinearLayout.LayoutParams qSegLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        qSegLp.bottomMargin = dp(10);
+        quickCard.addView(qSeg, qSegLp);
 
-        // Deep Report card
+        TextView[] qValRefs = new TextView[2];
+        LinearLayout qValRow = buildSettingValueRow(qValRefs);
+        quickCard.addView(qValRow);
+
+        LinearLayout.LayoutParams qclp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        qclp.bottomMargin = dp(12);
+        cardsCol.addView(quickCard, qclp);
+
+        // 2. Deep Report card
         LinearLayout deepCard = new LinearLayout(this);
         deepCard.setOrientation(LinearLayout.VERTICAL);
-        deepCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+        deepCard.setPadding(dp(14), dp(14), dp(14), dp(14));
         deepCard.setBackground(M3Expressive.roundedSurfaceWithStroke(
                 this, M3Expressive.surfaceLow(), M3Expressive.outlineVariant(), 1f, 20f));
+
         TextView dt = new TextView(this);
         dt.setText("⛶ Deep Report");
         dt.setTextColor(M3Expressive.onSurface());
         dt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        dt.setTypeface(Typeface.DEFAULT_BOLD);
+        dt.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
         deepCard.addView(dt);
+
         TextView ds = new TextView(this);
         ds.setText("Slower, also catches small mistakes");
         ds.setTextColor(M3Expressive.onSurfaceVariant());
         ds.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        ds.setPadding(0, 0, 0, dp(8));
+        ds.setPadding(0, dp(2), 0, dp(10));
         deepCard.addView(ds);
 
-        TextView dModePill = makeSmallPill(deepUseTime ? "Mode: Time" : "Mode: Depth", accentBlue, Color.WHITE, null);
-        TextView dValPill = makeSmallPill(deepUseTime ? ("Time: " + (deepTimeMs / 1000.0) + "s  ✎") : ("Depth: " + deepDepth + "  ✎"),
-                M3Expressive.surfaceHigh(), M3Expressive.onSurface(), null);
-        TextView dLinesPill = makeSmallPill("Lines: " + deepEngineLines + "  ✎", M3Expressive.surfaceHigh(), M3Expressive.onSurface(), null);
-        LinearLayout dBtnRow = new LinearLayout(this);
-        dBtnRow.setOrientation(LinearLayout.HORIZONTAL);
-        dBtnRow.addView(dModePill);
-        LinearLayout.LayoutParams dvlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        dvlp.leftMargin = dp(6);
-        dBtnRow.addView(dValPill, dvlp);
-        LinearLayout.LayoutParams dllp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        dllp.leftMargin = dp(6);
-        dBtnRow.addView(dLinesPill, dllp);
-        deepCard.addView(dBtnRow);
-        LinearLayout.LayoutParams dclp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        dclp.bottomMargin = dp(10);
-        root.addView(deepCard, dclp);
+        LinearLayout dSeg = new LinearLayout(this);
+        dSeg.setOrientation(LinearLayout.HORIZONTAL);
+        dSeg.setPadding(dp(3), dp(3), dp(3), dp(3));
+        dSeg.setBackground(M3Expressive.roundedSurface(this, M3Expressive.surfaceHigh(), 22f));
+        TextView dTimeSeg = makeSegOption("Time");
+        TextView dDepthSeg = makeSegOption("Depth");
+        dSeg.addView(dTimeSeg, new LinearLayout.LayoutParams(0, dp(36), 1f));
+        dSeg.addView(dDepthSeg, new LinearLayout.LayoutParams(0, dp(36), 1f));
+        LinearLayout.LayoutParams dSegLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dSegLp.bottomMargin = dp(10);
+        deepCard.addView(dSeg, dSegLp);
 
-        // Smart Analysis card
+        TextView[] dValRefs = new TextView[2];
+        LinearLayout dValRow = buildSettingValueRow(dValRefs);
+        LinearLayout.LayoutParams dValLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dValLp.bottomMargin = dp(10);
+        deepCard.addView(dValRow, dValLp);
+
+        View div = new View(this);
+        div.setBackgroundColor(M3Expressive.outlineVariant());
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        divLp.bottomMargin = dp(10);
+        deepCard.addView(div, divLp);
+
+        TextView[] dLinesRefs = new TextView[2];
+        LinearLayout dLinesRow = buildSettingValueRow(dLinesRefs);
+        dLinesRefs[0].setText("Engine lines");
+        LinearLayout.LayoutParams dLinesLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dLinesLp.bottomMargin = dp(8);
+        deepCard.addView(dLinesRow, dLinesLp);
+
+        TextView dNote = new TextView(this);
+        dNote.setText("Applies only to Deep Report. More engine lines show alternatives but make analysis slower.");
+        dNote.setTextColor(M3Expressive.onSurfaceVariant());
+        dNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        deepCard.addView(dNote);
+
+        LinearLayout.LayoutParams dclp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dclp.bottomMargin = dp(12);
+        cardsCol.addView(deepCard, dclp);
+
+        // 3. Smart Analysis card
         LinearLayout smartCard = new LinearLayout(this);
         smartCard.setOrientation(LinearLayout.HORIZONTAL);
         smartCard.setGravity(Gravity.CENTER_VERTICAL);
-        smartCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+        smartCard.setPadding(dp(14), dp(14), dp(14), dp(14));
         smartCard.setBackground(M3Expressive.roundedSurfaceWithStroke(
                 this, M3Expressive.surfaceLow(), M3Expressive.outlineVariant(), 1f, 20f));
+
         LinearLayout stCol = new LinearLayout(this);
         stCol.setOrientation(LinearLayout.VERTICAL);
         TextView stTitle = new TextView(this);
         stTitle.setText("✨ Smart Analysis");
         stTitle.setTextColor(M3Expressive.onSurface());
-        stTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        stTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        stTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        stTitle.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
         stCol.addView(stTitle);
         TextView stSub = new TextView(this);
-        stSub.setText("Automatically adjusts depth per position.");
+        stSub.setText("Automatically adjusts analysis depth per position. Uses deeper analysis for complex positions and faster analysis for simple ones.");
         stSub.setTextColor(M3Expressive.onSurfaceVariant());
         stSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        stSub.setPadding(0, dp(2), dp(10), 0);
         stCol.addView(stSub);
         smartCard.addView(stCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView smartToggle = makeSmallPill(smartAnalysis ? "ON" : "OFF",
-                smartAnalysis ? accentBlue : M3Expressive.surfaceHigh(),
-                smartAnalysis ? Color.WHITE : M3Expressive.onSurface(), null);
-        smartCard.addView(smartToggle);
-        root.addView(smartCard);
+
+        // Switch pill track + thumb
+        FrameLayout switchTrack = new FrameLayout(this);
+        View switchThumb = new View(this);
+        FrameLayout.LayoutParams thumbLp = new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER_VERTICAL);
+        switchTrack.addView(switchThumb, thumbLp);
+        smartCard.addView(switchTrack, new LinearLayout.LayoutParams(dp(48), dp(28)));
+        cardsCol.addView(smartCard);
+
+        Runnable syncUi = () -> {
+            // Quick
+            qTimeSeg.setBackground(quickUseTime ? M3Expressive.roundedSurface(this, accentBlue, 18f) : null);
+            qTimeSeg.setTextColor(quickUseTime ? Color.WHITE : M3Expressive.onSurfaceVariant());
+            qDepthSeg.setBackground(!quickUseTime ? M3Expressive.roundedSurface(this, accentBlue, 18f) : null);
+            qDepthSeg.setTextColor(!quickUseTime ? Color.WHITE : M3Expressive.onSurfaceVariant());
+            qValRefs[0].setText(quickUseTime ? "Analysis time" : "Analysis depth");
+            qValRefs[1].setText(quickUseTime ? formatSecondsValue(quickTimeMs) : String.valueOf(quickDepth));
+
+            // Deep
+            dTimeSeg.setBackground(deepUseTime ? M3Expressive.roundedSurface(this, accentBlue, 18f) : null);
+            dTimeSeg.setTextColor(deepUseTime ? Color.WHITE : M3Expressive.onSurfaceVariant());
+            dDepthSeg.setBackground(!deepUseTime ? M3Expressive.roundedSurface(this, accentBlue, 18f) : null);
+            dDepthSeg.setTextColor(!deepUseTime ? Color.WHITE : M3Expressive.onSurfaceVariant());
+            dValRefs[0].setText(deepUseTime ? "Analysis time" : "Analysis depth");
+            dValRefs[1].setText(deepUseTime ? formatSecondsValue(deepTimeMs) : String.valueOf(deepDepth));
+            dLinesRefs[1].setText(String.valueOf(deepEngineLines));
+
+            // Smart switch
+            switchTrack.setBackground(M3Expressive.roundedSurface(
+                    this, smartAnalysis ? accentBlue : Color.parseColor("#3A4050"), 14f));
+            GradientDrawable thumbBg = new GradientDrawable();
+            thumbBg.setShape(GradientDrawable.OVAL);
+            thumbBg.setColor(smartAnalysis ? Color.WHITE : Color.parseColor("#C4C7C5"));
+            switchThumb.setBackground(thumbBg);
+            FrameLayout.LayoutParams tlp = (FrameLayout.LayoutParams) switchThumb.getLayoutParams();
+            tlp.leftMargin = smartAnalysis ? dp(23) : dp(3);
+            switchThumb.setLayoutParams(tlp);
+        };
+        syncUi.run();
 
         AlertDialog dlg = new AlertDialog.Builder(this).setView(root).create();
+        this.currentReportDialog = dlg;
+        dlg.setOnDismissListener(d -> {
+            if (this.currentReportDialog == dlg) this.currentReportDialog = null;
+        });
         if (dlg.getWindow() != null) {
             dlg.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
         }
+
         close.setOnClickListener(v -> dlg.dismiss());
-        qModePill.setOnClickListener(v -> {
-            quickUseTime = !quickUseTime;
-            qModePill.setText(quickUseTime ? "Mode: Time" : "Mode: Depth");
-            qValPill.setText(quickUseTime ? ("Analysis time: " + (quickTimeMs / 1000.0) + "s  ✎") : ("Analysis depth: " + quickDepth + "  ✎"));
+        qTimeSeg.setOnClickListener(v -> {
+            quickUseTime = true;
+            saveGameAnalysisSettings();
+            syncUi.run();
         });
-        qValPill.setOnClickListener(v -> {
+        qDepthSeg.setOnClickListener(v -> {
+            quickUseTime = false;
+            saveGameAnalysisSettings();
+            syncUi.run();
+        });
+        dTimeSeg.setOnClickListener(v -> {
+            deepUseTime = true;
+            saveGameAnalysisSettings();
+            syncUi.run();
+        });
+        dDepthSeg.setOnClickListener(v -> {
+            deepUseTime = false;
+            saveGameAnalysisSettings();
+            syncUi.run();
+        });
+
+        qValRow.setOnClickListener(v -> {
             if (quickUseTime) {
-                quickTimeMs = nextInArray(new int[]{250, 500, 800, 1200}, quickTimeMs);
-                qValPill.setText("Analysis time: " + (quickTimeMs / 1000.0) + "s  ✎");
+                promptDecimalSecondsInput("Quick Report Time (seconds)", quickTimeMs, newMs -> {
+                    quickTimeMs = newMs;
+                    saveGameAnalysisSettings();
+                    syncUi.run();
+                });
             } else {
-                quickDepth = nextInArray(new int[]{8, 10, 12, 14, 16}, quickDepth);
-                qValPill.setText("Analysis depth: " + quickDepth + "  ✎");
+                promptWholeNumberInput("Quick Report Depth (1 - 30)", quickDepth, 1, 30, newD -> {
+                    quickDepth = newD;
+                    saveGameAnalysisSettings();
+                    syncUi.run();
+                });
             }
         });
-        dModePill.setOnClickListener(v -> {
-            deepUseTime = !deepUseTime;
-            dModePill.setText(deepUseTime ? "Mode: Time" : "Mode: Depth");
-            dValPill.setText(deepUseTime ? ("Time: " + (deepTimeMs / 1000.0) + "s  ✎") : ("Depth: " + deepDepth + "  ✎"));
-        });
-        dValPill.setOnClickListener(v -> {
+
+        dValRow.setOnClickListener(v -> {
             if (deepUseTime) {
-                deepTimeMs = nextInArray(new int[]{600, 1200, 2000, 3000}, deepTimeMs);
-                dValPill.setText("Time: " + (deepTimeMs / 1000.0) + "s  ✎");
+                promptDecimalSecondsInput("Deep Report Time (seconds)", deepTimeMs, newMs -> {
+                    deepTimeMs = newMs;
+                    saveGameAnalysisSettings();
+                    syncUi.run();
+                });
             } else {
-                deepDepth = nextInArray(new int[]{14, 16, 18, 20, 22}, deepDepth);
-                dValPill.setText("Depth: " + deepDepth + "  ✎");
+                promptWholeNumberInput("Deep Report Depth (1 - 30)", deepDepth, 1, 30, newD -> {
+                    deepDepth = newD;
+                    saveGameAnalysisSettings();
+                    syncUi.run();
+                });
             }
         });
-        dLinesPill.setOnClickListener(v -> {
-            deepEngineLines = nextInArray(new int[]{1, 2, 3}, deepEngineLines);
-            dLinesPill.setText("Lines: " + deepEngineLines + "  ✎");
-        });
-        smartToggle.setOnClickListener(v -> {
+
+        dLinesRow.setOnClickListener(v -> promptWholeNumberInput("Engine Lines (1 - 5)", deepEngineLines, 1, 5, newLines -> {
+            deepEngineLines = newLines;
+            saveGameAnalysisSettings();
+            syncUi.run();
+        }));
+
+        View.OnClickListener toggleSmart = v -> {
             smartAnalysis = !smartAnalysis;
-            smartToggle.setText(smartAnalysis ? "ON" : "OFF");
-            smartToggle.setBackground(M3Expressive.roundedSurface(this,
-                    smartAnalysis ? accentBlue : M3Expressive.surfaceHigh(), 14f));
-            smartToggle.setTextColor(smartAnalysis ? Color.WHITE : M3Expressive.onSurface());
-        });
+            saveGameAnalysisSettings();
+            syncUi.run();
+        };
+        switchTrack.setOnClickListener(toggleSmart);
+        smartCard.setOnClickListener(toggleSmart);
+
         dlg.show();
+    }
+
+    private TextView makeSegOption(String label) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setGravity(Gravity.CENTER);
+        tv.setSingleLine(true);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        tv.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        return tv;
+    }
+
+    private LinearLayout buildSettingValueRow(TextView[] outRefs) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(14), dp(12), dp(14), dp(12));
+        row.setBackground(M3Expressive.roundedSurface(this, M3Expressive.surfaceHigh(), 14f));
+
+        TextView labelTv = new TextView(this);
+        labelTv.setTextColor(M3Expressive.onSurface());
+        labelTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        labelTv.setSingleLine(true);
+        row.addView(labelTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView valTv = new TextView(this);
+        valTv.setTextColor(Color.parseColor("#4C8DF6"));
+        valTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        valTv.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        valTv.setSingleLine(true);
+        valTv.setPadding(0, 0, dp(8), 0);
+        row.addView(valTv);
+
+        TextView pencilTv = new TextView(this);
+        pencilTv.setText("✎");
+        pencilTv.setTextColor(M3Expressive.onSurfaceVariant());
+        pencilTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        row.addView(pencilTv);
+
+        outRefs[0] = labelTv;
+        outRefs[1] = valTv;
+        return row;
+    }
+
+    private interface IntConsumer {
+        void accept(int val);
+    }
+
+    private void promptWholeNumberInput(String titleText, int current, int min, int max, IntConsumer onValid) {
+        promptNumericDialog(titleText, String.valueOf(current), false, raw -> {
+            if (raw.isEmpty()) {
+                Toast.makeText(this, "Value cannot be empty", Toast.LENGTH_SHORT).show();
+                return false;
+            }
+            try {
+                int v = Integer.parseInt(raw);
+                if (v < min || v > max) {
+                    Toast.makeText(this, "Enter a whole number from " + min + " to " + max, Toast.LENGTH_SHORT).show();
+                    return false;
+                }
+                onValid.accept(v);
+                return true;
+            } catch (NumberFormatException e) {
+                Toast.makeText(this, "Enter a valid whole number", Toast.LENGTH_SHORT).show();
+                return false;
+            }
+        });
+    }
+
+    private void promptDecimalSecondsInput(String titleText, int currentMs, IntConsumer onValidMs) {
+        String init = String.format(Locale.US, "%.2f", currentMs / 1000.0).replaceAll("0+$", "").replaceAll("\\.$", "");
+        promptNumericDialog(titleText, init, true, raw -> {
+            if (raw.isEmpty()) {
+                Toast.makeText(this, "Time cannot be empty", Toast.LENGTH_SHORT).show();
+                return false;
+            }
+            try {
+                double sec = Double.parseDouble(raw);
+                if (Double.isNaN(sec) || Double.isInfinite(sec) || sec <= 0.0) {
+                    Toast.makeText(this, "Time must be greater than 0", Toast.LENGTH_SHORT).show();
+                    return false;
+                }
+                int ms = Math.max(50, (int) Math.round(sec * 1000.0));
+                onValidMs.accept(ms);
+                return true;
+            } catch (NumberFormatException e) {
+                Toast.makeText(this, "Enter a valid number of seconds", Toast.LENGTH_SHORT).show();
+                return false;
+            }
+        });
+    }
+
+    private interface StringValidator {
+        boolean validate(String raw);
+    }
+
+    private void promptNumericDialog(String titleText, String initialValue, boolean allowDecimal, StringValidator validator) {
+        final int accentBlue = Color.parseColor("#4C8DF6");
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(20), dp(18), dp(20), dp(16));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(M3Expressive.surfaceContainer());
+        bg.setCornerRadius(dp(24));
+        bg.setStroke(dp(1), M3Expressive.outlineVariant());
+        card.setBackground(bg);
+
+        TextView title = new TextView(this);
+        title.setText(titleText);
+        title.setTextColor(M3Expressive.onSurface());
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        title.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        title.setPadding(0, 0, 0, dp(12));
+        card.addView(title);
+
+        EditText input = new EditText(this);
+        input.setText(initialValue);
+        input.setSelection(initialValue.length());
+        input.setTextColor(M3Expressive.onSurface());
+        input.setHintTextColor(M3Expressive.onSurfaceVariant());
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        input.setSingleLine(true);
+        input.setInputType(allowDecimal
+                ? (InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL)
+                : InputType.TYPE_CLASS_NUMBER);
+        input.setPadding(dp(14), dp(12), dp(14), dp(12));
+        input.setBackground(M3Expressive.roundedSurfaceWithStroke(
+                this, M3Expressive.surfaceLow(), accentBlue, 1.5f, 14f));
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ilp.bottomMargin = dp(16);
+        card.addView(input, ilp);
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setGravity(Gravity.END);
+
+        TextView cancelBtn = new TextView(this);
+        cancelBtn.setText("Cancel");
+        cancelBtn.setTextColor(M3Expressive.onSurfaceVariant());
+        cancelBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        cancelBtn.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        cancelBtn.setGravity(Gravity.CENTER);
+        cancelBtn.setPadding(dp(18), dp(10), dp(18), dp(10));
+        cancelBtn.setBackground(M3Expressive.roundedSurface(this, M3Expressive.surfaceHigh(), 20f));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.rightMargin = dp(10);
+        btnRow.addView(cancelBtn, clp);
+
+        TextView okBtn = new TextView(this);
+        okBtn.setText("OK");
+        okBtn.setTextColor(Color.WHITE);
+        okBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        okBtn.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        okBtn.setGravity(Gravity.CENTER);
+        okBtn.setPadding(dp(22), dp(10), dp(22), dp(10));
+        okBtn.setBackground(M3Expressive.rippleSurface(this, accentBlue, Color.argb(60, 255, 255, 255), 20f));
+        btnRow.addView(okBtn);
+        card.addView(btnRow);
+
+        AlertDialog numDlg = new AlertDialog.Builder(this).setView(card).create();
+        if (numDlg.getWindow() != null) {
+            numDlg.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+            numDlg.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        }
+        cancelBtn.setOnClickListener(v -> numDlg.dismiss());
+        okBtn.setOnClickListener(v -> {
+            String raw = input.getText() == null ? "" : input.getText().toString().trim();
+            if (validator.validate(raw)) {
+                numDlg.dismiss();
+            }
+        });
+        numDlg.show();
+        input.requestFocus();
     }
 
     private void startLiveGameReview(boolean isDeep) {
@@ -3425,17 +3896,19 @@ public class MainActivity extends Activity {
             this.reviewBanner.setVisibility(View.VISIBLE);
         }
 
-        // Reset board to start position so we auto-play move-by-move on the board during analysis
-        this.game.reset();
+        // Reset board to start position (preserving PGN player names, ratings & result) so we auto-play move-by-move
+        this.game.resetToStartPreservingHeaders();
         this.playedUci.clear();
         this.forwardUci.clear();
         this.boardView.clearMoveBadge();
         this.evalBarView.reset();
         refreshAllUi();
+        final String startFen = this.game.getInitialFen();
 
         bgExecutor.execute(() -> {
             GameAnalyzer.GameReport rep = new GameAnalyzer.GameReport();
             ChessGame sim = new ChessGame();
+            if (startFen != null && !startFen.isEmpty()) sim.loadFen(startFen);
             int total = movesCopy.size();
             int prevCp = 20;
             rep.evalGraphCp.add(prevCp);
@@ -3454,11 +3927,18 @@ public class MainActivity extends Activity {
                 boolean white = sim.isWhiteTurn();
                 String fenBefore = sim.getFen();
                 boolean onlyOne = sim.getLegalMoves().size() == 1;
-                int evalD = useTime ? 16 : targetDepth;
-                int evalT = useTime ? targetTimeMs : 220;
-                if (smartAnalysis && sim.getLegalMoves().size() > 30) evalD = Math.min(20, evalD + 2);
+                int evalD = targetDepth;
+                int evalT = targetTimeMs;
+                if (smartAnalysis) {
+                    int legals = sim.getLegalMoves().size();
+                    if (useTime) {
+                        evalT = legals > 30 ? Math.min(10000, (int) (evalT * 1.25)) : Math.max(200, (int) (evalT * 0.85));
+                    } else {
+                        evalD = legals > 30 ? Math.min(30, evalD + 2) : Math.max(1, evalD - 1);
+                    }
+                }
 
-                StockfishEngine.AnalysisLine bestBefore = engine.evaluatePositionSync(fenBefore, evalD, evalT);
+                StockfishEngine.AnalysisLine bestBefore = engine.evaluatePositionSync(fenBefore, evalD, evalT, useTime, linesCount);
                 String bestUci = (bestBefore != null && bestBefore.bestMoveUci != null) ? bestBefore.bestMoveUci : uci;
                 String bestSan = sim.uciToSan(bestUci);
                 String bestPv = (bestBefore != null && bestBefore.pv != null) ? bestBefore.pv : bestUci;
@@ -3469,7 +3949,7 @@ public class MainActivity extends Activity {
                 String playedSan = sim.uciToSan(uci);
                 sim.makeUciMove(uci);
 
-                StockfishEngine.AnalysisLine afterLine = engine.evaluatePositionSync(sim.getFen(), evalD, evalT);
+                StockfishEngine.AnalysisLine afterLine = engine.evaluatePositionSync(sim.getFen(), evalD, evalT, useTime, linesCount);
                 int evalAfter = (afterLine != null && afterLine.scoreMate != null)
                         ? (afterLine.scoreMate > 0 ? 1500 : -1500)
                         : ((afterLine != null && afterLine.scoreCp != null) ? afterLine.scoreCp : evalBefore);
@@ -3737,6 +4217,10 @@ public class MainActivity extends Activity {
         root.addView(actRow);
 
         AlertDialog dlg = new AlertDialog.Builder(this).setView(root).create();
+        this.currentReportDialog = dlg;
+        dlg.setOnDismissListener(d -> {
+            if (this.currentReportDialog == dlg) this.currentReportDialog = null;
+        });
         if (dlg.getWindow() != null) {
             dlg.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
         }
