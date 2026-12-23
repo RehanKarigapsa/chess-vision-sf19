@@ -1,0 +1,84 @@
+# CVSF19 opening-trap starter catalogue
+# Each record begins [TRAP]. Moves are SAN from the standard initial position unless noted.
+# IMPORTANT: These are teaching-line seeds, not guaranteed forced wins. Validate legality and tactical claims with the engine.
+# Derive FEN after every ply using the chess rules engine. Do not hardcode unverified FEN values.
+
+[TRAP]
+ID: TRAP-001
+NAME: Scholar's Mate pattern
+ECO: C20
+SIDE_TO_MOVE: White
+MOVES: 1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7#
+NOTE: Basic early king attack; teach defensive awareness and checkmate recognition.
+
+[TRAP]
+ID: TRAP-002
+NAME: Legal Trap
+ECO: C50
+SIDE_TO_MOVE: White
+MOVES: 1. e4 e5 2. Nf3 d6 3. Bc4 Bg4 4. Nc3 g6 5. Nxe5 Bxd1 6. Bxf7+ Ke7 7. Nd5#
+NOTE: Famous tactical pattern; validate SAN and final mate before displaying.
+
+[TRAP]
+ID: TRAP-003
+NAME: Lasker Trap (Queen's Gambit Declined)
+ECO: D31
+SIDE_TO_MOVE: White
+MOVES: 1. d4 d5 2. c4 e6 3. Nc3 Nf6 4. Bg5 Be7 5. e3 O-O 6. Nf3 h6 7. Bh4 Ne4 8. Bxe7 Qxe7 9. cxd5 Nxc3 10. bxc3 exd5 11. Qb3
+NOTE: Position-based teaching line; do not label the continuation a forced win without engine verification.
+
+[TRAP]
+ID: TRAP-004
+NAME: Elephant Trap pattern
+ECO: D30
+SIDE_TO_MOVE: White
+MOVES: 1. d4 d5 2. c4 e6 3. Nc3 Nf6 4. Bg5 Nbd7 5. cxd5 exd5 6. Nxd5 Nxd5 7. Bxd8 Bb4+
+NOTE: Tactical motif involving a queen capture; verify exact continuation and evaluation.
+
+[TRAP]
+ID: TRAP-005
+NAME: Blackburne Shilling Gambit
+ECO: C50
+SIDE_TO_MOVE: Black
+MOVES: 1. e4 e5 2. Nf3 Nc6 3. Bc4 Nd4
+NOTE: Opening trap attempt; explain that correct play can avoid the trap.
+
+[TRAP]
+ID: TRAP-006
+NAME: Fishing Pole Trap setup
+ECO: C60
+SIDE_TO_MOVE: Black
+MOVES: 1. e4 e5 2. Nf3 Nc6 3. Bb5 Nf6 4. O-O Ng4
+NOTE: Tactical setup in selected Ruy Lopez positions; not a forced win.
+
+[TRAP]
+ID: TRAP-007
+NAME: Fried Liver Attack pattern
+ECO: C57
+SIDE_TO_MOVE: White
+MOVES: 1. e4 e5 2. Nf3 Nc6 3. Bc4 Nf6 4. Ng5 d5 5. exd5 Nxd5 6. Nxf7
+NOTE: Tactical attacking pattern; continue with engine-validated lines.
+
+[TRAP]
+ID: TRAP-008
+NAME: Noah's Ark Trap setup
+ECO: C70
+SIDE_TO_MOVE: Black
+MOVES: 1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 4. Ba4 d6 5. d4 b5
+NOTE: Ruy Lopez pawn-trapping motif; add only validated continuations.
+
+[TRAP]
+ID: TRAP-009
+NAME: Englund Gambit trap setup
+ECO: A40
+SIDE_TO_MOVE: Black
+MOVES: 1. d4 e5 2. dxe5 Nc6 3. Nf3 Qe7
+NOTE: Trap-oriented gambit line; explain best defensive response as engine-verified.
+
+[TRAP]
+ID: TRAP-010
+NAME: Budapest Gambit
+ECO: A52
+SIDE_TO_MOVE: Black
+MOVES: 1. d4 Nf6 2. c4 e5 3. dxe5 Ng4
+NOTE: Opening trap opportunities may arise from inaccurate play; do not imply forced success.

@@ -67,6 +67,7 @@ public class MainActivity extends Activity {
     private static final int REQ_CAMERA = 1003;
     private static final int REQ_CUSTOM_ENGINE = 1004;
     private static final int REQ_BACKUP_RESTORE = 1005;
+    private static final int REQ_IMPORT_PGN_ARCHIVE = 1006;
     private static final int REQ_PERM_CAMERA = 2001;
 
     private static final String PREFS = "chess_vision_prefs";
@@ -104,6 +105,7 @@ public class MainActivity extends Activity {
     private StockfishEngine engine;
     private EngineManager engineManager;
     private SoundFeedbackManager soundManager;
+    private ChessDataRepository dataRepo;
     private SharedPreferences prefs;
 
     private int appMode = MODE_ANALYSIS;
@@ -142,7 +144,7 @@ public class MainActivity extends Activity {
     private boolean retryActive = false;
     private char editorSelectedPiece = 'P';
     private String engineStatusText = "Starting Stockfish 19…";
-    private String versionName = "2.2.0";
+    private String versionName = "2.3.0";
 
     // UI Views
     private FrameLayout rootFrame;
@@ -290,6 +292,8 @@ public class MainActivity extends Activity {
         this.soundManager.setSoundEnabled(this.soundEnabled);
         this.soundManager.setHapticEnabled(this.hapticEnabled);
         this.engineManager = new EngineManager(this);
+        this.dataRepo = new ChessDataRepository(this);
+        this.bgExecutor.execute(() -> this.dataRepo.ensureInitialized());
     }
 
     private void initEngine() {
@@ -1564,7 +1568,7 @@ public class MainActivity extends Activity {
         wrap.setPadding(dp(16), dp(8), dp(16), 0);
 
         EditText search = new EditText(this);
-        search.setHint("Search opening or ECO (e.g. Sicilian, C50, Trap)");
+        search.setHint("Search ECO, name, moves, or FEN (offline)");
         wrap.addView(search);
 
         ScrollView sc = new ScrollView(this);
@@ -1574,24 +1578,41 @@ public class MainActivity extends Activity {
         wrap.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(340)));
 
         AlertDialog dlg = new AlertDialog.Builder(this)
-                .setTitle("Opening Explorer")
+                .setTitle("Opening Explorer (Offline DB)")
                 .setView(wrap)
+                .setPositiveButton("Trap Trainer", (d, w) -> showTrapTrainerDialog())
+                .setNeutralButton("Match Current FEN", (d, w) -> {
+                    ChessDataRepository.OpeningRecord match = dataRepo.lookupOpeningByFen(game.getFen());
+                    if (match != null) {
+                        Toast.makeText(this, match.eco + " · " + match.name, Toast.LENGTH_LONG).show();
+                    } else {
+                        Toast.makeText(this, OpeningsBook.identify(playedUci), Toast.LENGTH_SHORT).show();
+                    }
+                })
                 .setNegativeButton("Close", null)
                 .create();
 
         Runnable populate = () -> {
             listCol.removeAllViews();
-            for (OpeningsBook.Entry e : OpeningsBook.search(search.getText().toString(), prefs)) {
+            List<ChessDataRepository.OpeningRecord> recs = dataRepo.searchOpenings(search.getText().toString(), 80);
+            if (recs.isEmpty()) {
+                TextView empty = new TextView(this);
+                empty.setText("No matching openings in offline database.");
+                empty.setPadding(dp(8), dp(12), dp(8), dp(12));
+                listCol.addView(empty);
+                return;
+            }
+            for (ChessDataRepository.OpeningRecord e : recs) {
                 TextView row = new TextView(this);
-                row.setText(e.eco + " · " + e.name + (e.isTrap ? " [TRAP]" : "") + "\n" + e.statsSummary());
-                row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                row.setText(e.eco + " · " + e.name + "\n" + e.pgn + "\nFEN: " + e.fen);
+                row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
                 row.setPadding(dp(8), dp(10), dp(8), dp(10));
                 row.setOnClickListener(v -> {
                     game.reset();
                     playedUci.clear();
                     forwardUci.clear();
-                    if (!e.movesUci.isEmpty()) {
-                        for (String u : e.movesUci.split("\\s+")) {
+                    if (!e.uci.isEmpty()) {
+                        for (String u : e.uci.split("\\s+")) {
                             if (game.makeUciMove(u)) playedUci.add(u);
                         }
                     }
@@ -1609,6 +1630,55 @@ public class MainActivity extends Activity {
             @Override public void afterTextChanged(Editable s) {}
         });
         dlg.show();
+    }
+
+    private void showTrapTrainerDialog() {
+        List<ChessDataRepository.TrapRecord> traps = dataRepo.getAllTraps();
+        if (traps.isEmpty()) {
+            Toast.makeText(this, "No traps loaded.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String[] labels = new String[traps.size()];
+        for (int i = 0; i < traps.size(); i++) {
+            ChessDataRepository.TrapRecord t = traps.get(i);
+            String kind = t.isForcedMate ? "Checkmate Pattern" : "Trap Setup (Not Forced Win)";
+            labels[i] = t.id + " [" + t.eco + "] " + t.name + "\n" + t.sideToMove + " · " + kind;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Opening Trap Trainer")
+                .setItems(labels, (d, idx) -> {
+                    ChessDataRepository.TrapRecord t = traps.get(idx);
+                    String kindDesc = t.isForcedMate
+                            ? "Type: Checkmate Pattern (verified legal checkmate)"
+                            : "Type: Trap Setup — NOT a guaranteed forced win; verify best continuation with Stockfish.";
+                    new AlertDialog.Builder(this)
+                            .setTitle(t.name + " (" + t.eco + ")")
+                            .setMessage("Side to move: " + t.sideToMove + "\n" + kindDesc + "\n\nMoves: " + t.movesSan
+                                    + "\n\nHint / Note: " + t.note + "\n\nDerived FEN:\n" + t.finalFen)
+                            .setPositiveButton("Load & Verify with Engine", (dd, w) -> {
+                                game.reset();
+                                playedUci.clear();
+                                forwardUci.clear();
+                                for (String u : t.movesUci.split("\\s+")) {
+                                    if (!u.isEmpty() && game.makeUciMove(u)) playedUci.add(u);
+                                }
+                                setAppMode(MODE_ANALYSIS, 0);
+                                triggerAnalysisIfActive();
+                                bgExecutor.execute(() -> {
+                                    StockfishEngine.AnalysisLine line = engine.evaluatePositionSync(game.getFen(), 10, 400);
+                                    if (line != null && line.bestMoveUci != null) {
+                                        String san = game.uciToSan(line.bestMoveUci);
+                                        uiHandler.post(() -> Toast.makeText(this,
+                                                "Engine-verified continuation: " + san, Toast.LENGTH_LONG).show());
+                                    }
+                                });
+                            })
+                            .setNeutralButton("Copy FEN", (dd, w) -> copyText("Trap FEN", t.finalFen))
+                            .setNegativeButton("Back", (dd, w) -> showTrapTrainerDialog())
+                            .show();
+                })
+                .setNegativeButton("Close", null)
+                .show();
     }
 
     private void showSaveCustomOpeningDialog() {
@@ -1741,6 +1811,18 @@ public class MainActivity extends Activity {
                         .show();
             } catch (Exception e) {
                 Toast.makeText(this, "Invalid backup: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        } else if (requestCode == REQ_IMPORT_PGN_ARCHIVE && data != null && data.getData() != null) {
+            try (InputStream is = getContentResolver().openInputStream(data.getData())) {
+                String pgn = readAllStream(is);
+                bgExecutor.execute(() -> {
+                    ChessDataRepository.ImportStats st = dataRepo.importPgnIntoArchive(pgn);
+                    uiHandler.post(() -> Toast.makeText(this,
+                            "Imported: " + st.imported + ", Duplicates skipped: " + st.duplicates,
+                            Toast.LENGTH_LONG).show());
+                });
+            } catch (Exception e) {
+                Toast.makeText(this, "PGN import failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
             }
         }
     }
@@ -1938,6 +2020,40 @@ public class MainActivity extends Activity {
     }
 
     private void showArchiveDialog() {
+        List<ChessDataRepository.ArchiveGameRecord> dbGames = dataRepo.getArchiveGames();
+        if (dbGames.isEmpty()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("PGN Games Archive")
+                    .setMessage("No PGN archive games imported yet.\n\nThe bundled starter archive is intentionally empty (no fabricated games). Import a lawful .pgn file or view your saved board games.")
+                    .setPositiveButton("Import .pgn File", (d, w) -> {
+                        Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+                        pick.setType("*/*");
+                        startActivityForResult(Intent.createChooser(pick, "Select PGN File"), REQ_IMPORT_PGN_ARCHIVE);
+                    })
+                    .setNeutralButton("My Saved Games", (d, w) -> showUserSavedGamesDialog())
+                    .setNegativeButton("Close", null)
+                    .show();
+            return;
+        }
+        String[] labels = new String[dbGames.size()];
+        for (int i = 0; i < dbGames.size(); i++) {
+            ChessDataRepository.ArchiveGameRecord g = dbGames.get(i);
+            labels[i] = g.white + " vs " + g.black + " (" + g.result + ", " + g.moveCount + " plies)";
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("PGN Games Archive (" + dbGames.size() + ")")
+                .setItems(labels, (d, idx) -> loadSinglePgn(dbGames.get(idx).pgn))
+                .setPositiveButton("Import .pgn", (d, w) -> {
+                    Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+                    pick.setType("*/*");
+                    startActivityForResult(Intent.createChooser(pick, "Select PGN File"), REQ_IMPORT_PGN_ARCHIVE);
+                })
+                .setNeutralButton("My Saved Games", (d, w) -> showUserSavedGamesDialog())
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private void showUserSavedGamesDialog() {
         try {
             JSONArray arr = new JSONArray(prefs.getString(KEY_ARCHIVE, "[]"));
             if (arr.length() == 0) {
@@ -1950,7 +2066,7 @@ public class MainActivity extends Activity {
                 labels[i] = o.optString("date") + " — " + o.optString("title");
             }
             new AlertDialog.Builder(this)
-                    .setTitle("Games Archive")
+                    .setTitle("My Saved Games")
                     .setItems(labels, (d, idx) -> {
                         try {
                             JSONObject o = arr.getJSONObject(idx);
@@ -2557,7 +2673,13 @@ public class MainActivity extends Activity {
     private void showAboutDialog() {
         new AlertDialog.Builder(this)
                 .setTitle("Chess Vision SF19 v" + versionName)
-                .setMessage("Complete Android Chess Analysis, Bots, Opening Explorer, Tactical Training, Game Reports, Chess960, EvE, Lichess/Chess.com Import & Screen/Photo Vision.\n\nEngine: " + engineStatusText)
+                .setMessage("Complete Android Chess Analysis, Bots, Offline Opening Explorer, Trap Trainer, Tactical Training, Game Reports, Chess960, EvE, Lichess/Chess.com Import & Screen/Photo Vision.\n\nEngine: " + engineStatusText)
+                .setNeutralButton("Data Sources & Licenses", (d, w) ->
+                        new AlertDialog.Builder(this)
+                                .setTitle("Data Sources & Licenses")
+                                .setMessage(dataRepo.getSourcesAndLicensesText())
+                                .setPositiveButton("OK", null)
+                                .show())
                 .setPositiveButton("OK", null)
                 .show();
     }
@@ -2595,6 +2717,7 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         try { unregisterReceiver(fenReceiver); } catch (Exception ignored) {}
         if (this.soundManager != null) this.soundManager.shutdown();
+        if (this.dataRepo != null) this.dataRepo.close();
         if (this.engine != null) this.engine.destroy();
         this.bgExecutor.shutdownNow();
         super.onDestroy();

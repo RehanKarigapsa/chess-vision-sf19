@@ -1,0 +1,32 @@
+# CVSF19 opening dataset manifest and starter records
+# Encoding: UTF-8
+# Starter rows use: ECO<TAB>Opening name<TAB>PGN moves
+# For the full public opening-name dataset, run download_public_data.py.
+# FEN must be computed by replaying PGN moves with a legal chess rules implementation.
+
+C20	King's Pawn Game	1. e4 e5
+C40	King's Knight Opening	1. e4 e5 2. Nf3
+C50	Italian Game	1. e4 e5 2. Nf3 Nc6 3. Bc4
+C60	Ruy Lopez	1. e4 e5 2. Nf3 Nc6 3. Bb5
+C00	French Defense	1. e4 e6
+B20	Sicilian Defense	1. e4 c5
+B10	Caro-Kann Defense	1. e4 c6
+B00	King's Pawn: Nimzowitsch Defense	1. e4 Nc6
+B01	Scandinavian Defense	1. e4 d5
+B06	Modern Defense	1. e4 g6
+B07	Pirc Defense	1. e4 d6 2. d4 Nf6
+C30	King's Gambit	1. e4 e5 2. f4
+C21	Center Game	1. e4 e5 2. d4 exd4
+C25	Vienna Game	1. e4 e5 2. Nc3
+C42	Petrov Defense	1. e4 e5 2. Nf3 Nf6
+D00	Queen's Pawn Game	1. d4 d5
+D06	Queen's Gambit	1. d4 d5 2. c4
+D10	Slav Defense	1. d4 d5 2. c4 c6
+D30	Queen's Gambit Declined	1. d4 d5 2. c4 e6
+E60	King's Indian Defense	1. d4 Nf6 2. c4 g6
+E20	Nimzo-Indian Defense	1. d4 Nf6 2. c4 e6 3. Nc3 Bb4
+E00	Catalan Opening	1. d4 Nf6 2. c4 e6 3. g3
+A10	English Opening	1. c4
+A04	Réti Opening	1. Nf3
+A40	Queen's Pawn: Modern Defense	1. d4 g6
+A45	Queen's Pawn Game	1. d4 Nf6

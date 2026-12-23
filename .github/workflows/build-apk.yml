@@ -68,6 +68,11 @@ jobs:
           file app/src/main/jniLibs/arm64-v8a/libstockfish.so
           ls -lh app/src/main/jniLibs/arm64-v8a/libstockfish.so
 
+      - name: Download Lichess CC0 full openings dataset
+        run: |
+          (cd app/src/main/assets/chessdata && python3 download_public_data.py) || echo "Warning: using starter openings_with_fens.txt"
+          ls -lh app/src/main/assets/chessdata/
+
       - name: Build, package libstockfish.so, align, and sign APK with persistent key
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}

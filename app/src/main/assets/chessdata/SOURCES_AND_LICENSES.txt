@@ -1,0 +1,26 @@
+DATA SOURCES AND LICENSES
+
+1) Lichess chess-openings
+Repository: https://github.com/lichess-org/chess-openings
+Raw source files:
+https://raw.githubusercontent.com/lichess-org/chess-openings/master/a.tsv
+https://raw.githubusercontent.com/lichess-org/chess-openings/master/b.tsv
+https://raw.githubusercontent.com/lichess-org/chess-openings/master/c.tsv
+https://raw.githubusercontent.com/lichess-org/chess-openings/master/d.tsv
+https://raw.githubusercontent.com/lichess-org/chess-openings/master/e.tsv
+License: CC0 1.0 / public-domain dedication as stated by the repository.
+Fields include ECO, opening name and representative PGN move sequence. The generated distribution additionally documents UCI and EPD fields.
+
+2) PGN Mentor game downloads
+Index: https://www.pgnmentor.com/files.html
+The site offers downloadable PGN collections. Review the site's current terms and the specific collection's provenance before redistributing or bundling data in an application.
+
+3) Lichess game database
+Index: https://database.lichess.org/
+Large monthly game dumps. Review current terms, dataset format, size and attribution requirements before downloading or redistributing.
+
+4) ChessCache historical PGN index
+Index: https://www.chesscache.com/PGNFiles.html
+Review the source's terms and provenance before redistribution.
+
+This package includes no third-party PGN archive because no specific archive license and file was verified for redistribution here.
