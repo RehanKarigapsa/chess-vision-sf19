@@ -566,6 +566,36 @@ public class ChessBoardView extends View {
         }
     }
 
+    public static void drawPieceStatic(Canvas canvas, char p, float cx, float cy, float sq, int pieceStyle,
+                                       Paint fillPaint, Paint strokePaint) {
+        if (p == '.') return;
+        float textSize = pieceStyle == PIECE_NEO ? sq * 0.82f : sq * 0.76f;
+        fillPaint.setTextAlign(Paint.Align.CENTER);
+        strokePaint.setTextAlign(Paint.Align.CENTER);
+        strokePaint.setStyle(Paint.Style.STROKE);
+        strokePaint.setStrokeJoin(Paint.Join.ROUND);
+        fillPaint.setTextSize(textSize);
+        strokePaint.setTextSize(textSize);
+        strokePaint.setStrokeWidth(Math.max(2f, sq * (pieceStyle == PIECE_OUTLINE ? 0.06f : 0.045f)));
+
+        String glyph = pieceGlyph(p, pieceStyle == PIECE_OUTLINE);
+        boolean isWhite = Character.isUpperCase(p);
+        if (pieceStyle == PIECE_OUTLINE) {
+            strokePaint.setColor(isWhite ? Color.parseColor("#FFFFFF") : Color.parseColor("#161A24"));
+            fillPaint.setColor(isWhite ? Color.parseColor("#FFF8E8") : Color.parseColor("#1E2433"));
+        } else if (isWhite) {
+            strokePaint.setColor(Color.parseColor("#1B202C"));
+            fillPaint.setColor(Color.parseColor("#FFFFFF"));
+        } else {
+            strokePaint.setColor(Color.parseColor("#E6EAF2"));
+            fillPaint.setColor(Color.parseColor("#171B24"));
+        }
+        Paint.FontMetrics fm = fillPaint.getFontMetrics();
+        float yOff = -(fm.ascent + fm.descent) / 2f;
+        canvas.drawText(glyph, cx, cy + yOff, strokePaint);
+        canvas.drawText(glyph, cx, cy + yOff, fillPaint);
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         if (game == null) return true;

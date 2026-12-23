@@ -787,7 +787,7 @@ public class MainActivity extends Activity {
     private LinearLayout buildEditorBar() {
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setPadding(dp(12), dp(6), dp(12), dp(8));
+        wrap.setPadding(dp(12), dp(8), dp(12), dp(8));
         wrap.setBackground(M3Expressive.roundedSurface(this, M3Expressive.surfaceContainer(), 18f));
         LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -801,24 +801,27 @@ public class MainActivity extends Activity {
         LinearLayout palette = new LinearLayout(this);
         palette.setOrientation(LinearLayout.HORIZONTAL);
         char[] pieces = {'K', 'Q', 'R', 'B', 'N', 'P', 'k', 'q', 'r', 'b', 'n', 'p', '.'};
-        String[] labels = {"♔", "♕", "♖", "♗", "♘", "♙", "♚", "♛", "♜", "♝", "♞", "♟", "⌫"};
-        for (int i = 0; i < pieces.length; i++) {
-            final char pc = pieces[i];
-            TextView tv = new TextView(this);
-            tv.setText(labels[i]);
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
-            tv.setGravity(Gravity.CENTER);
-            tv.setTextColor(pc == '.' ? M3Expressive.error() : M3Expressive.onSurface());
-            tv.setBackground(M3Expressive.rippleSurface(
-                    this, M3Expressive.surfaceHigh(), Color.argb(60, 255, 255, 255), 12f));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(40), dp(40));
+        final List<PieceIconView> iconViews = new ArrayList<>();
+        for (char pc : pieces) {
+            PieceIconView piv = new PieceIconView(this, pc);
+            piv.setPieceStyle(this.pieceStyle);
+            piv.setSelectedPiece(this.editorSelectedPiece == pc);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(42), dp(42));
             lp.rightMargin = dp(6);
-            tv.setOnClickListener(v -> editorSelectedPiece = pc);
-            palette.addView(tv, lp);
+            piv.setOnClickListener(v -> {
+                editorSelectedPiece = pc;
+                for (PieceIconView item : iconViews) {
+                    item.setSelectedPiece(item.getPiece() == pc);
+                }
+            });
+            iconViews.add(piv);
+            palette.addView(piv, lp);
         }
         scroll.addView(palette);
         wrap.addView(scroll);
 
+        HorizontalScrollView actScroll = new HorizontalScrollView(this);
+        actScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
         actions.setPadding(0, dp(8), 0, 0);
@@ -838,7 +841,7 @@ public class MainActivity extends Activity {
                 showEditorMetadataDialog()));
         actions.addView(makeSmallPill("Save Pos", M3Expressive.surfaceHigh(), M3Expressive.onSurface(), v ->
                 showSavePositionDialog()));
-        actions.addView(makeSmallPill("Analyze", M3Expressive.secondary(), M3Expressive.onSecondary(), v -> {
+        actions.addView(makeSmallPill("Analyze", Color.parseColor("#4C8DF6"), Color.WHITE, v -> {
             String f = game.getFen();
             if (!f.contains("K") || !f.contains("k")) {
                 Toast.makeText(this, "Invalid position (need both kings)", Toast.LENGTH_SHORT).show();
@@ -847,7 +850,8 @@ public class MainActivity extends Activity {
             setAppMode(MODE_ANALYSIS, 0);
             triggerAnalysisIfActive();
         }));
-        wrap.addView(actions);
+        actScroll.addView(actions);
+        wrap.addView(actScroll);
         return wrap;
     }
 
