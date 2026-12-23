@@ -71,9 +71,24 @@ public class StockfishEngine {
     private volatile int searchGeneration = 0;
 
     private final Object searchStateLock = new Object();
+    private final Object readyLock = new Object();
     private volatile boolean searchRunning = false;
+    private volatile boolean reportActive = false;
+    private volatile boolean uciOk = false;
+    private volatile boolean readyOk = false;
+    private volatile long activeSearchId = 0;
+    private volatile int lastNativeMultiPv = -1;
+    private volatile long lastUiUpdateMs = 0;
+    private volatile int lastUiUpdateDepth = -1;
     private volatile String lastEvalLog = "";
     private volatile EvalLogListener evalLogListener = null;
+
+    public void setReportActive(boolean active) {
+        this.reportActive = active;
+        if (active) {
+            stopAnalysis();
+        }
+    }
 
     public interface EvalLogListener {
         void onEvalLog(String logLine);
@@ -226,19 +241,54 @@ public class StockfishEngine {
         if (l != null) l.onEvalLog(msg);
     }
 
-    private void stopAndWaitLocked() {
-        if (!searchRunning) return;
-        sendNativeUci("stop");
-        long deadline = System.currentTimeMillis() + 1500L;
-        synchronized (searchStateLock) {
-            while (searchRunning) {
+    private boolean waitReadyOkLocked(long timeoutMs) {
+        readyOk = false;
+        sendNativeUci("isready");
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        synchronized (readyLock) {
+            while (!readyOk) {
                 long rem = deadline - System.currentTimeMillis();
-                if (rem <= 0) {
-                    searchRunning = false;
-                    break;
-                }
-                try { searchStateLock.wait(rem); } catch (InterruptedException e) { break; }
+                if (rem <= 0) return false;
+                try { readyLock.wait(rem); } catch (InterruptedException e) { return false; }
             }
+        }
+        return true;
+    }
+
+    private void stopAndWaitReadyLocked() {
+        if (searchRunning) {
+            sendNativeUci("stop");
+            long deadline = System.currentTimeMillis() + 1500L;
+            synchronized (searchStateLock) {
+                while (searchRunning) {
+                    long rem = deadline - System.currentTimeMillis();
+                    if (rem <= 0) {
+                        searchRunning = false;
+                        break;
+                    }
+                    try { searchStateLock.wait(rem); } catch (InterruptedException e) { break; }
+                }
+            }
+        }
+        if (!waitReadyOkLocked(2000L)) {
+            logEval("SF_WARN readyok timeout before search; recovering engine");
+            recoverNativeEngineLocked();
+        }
+    }
+
+    private void recoverNativeEngineLocked() {
+        try {
+            if (nativeProcess != null) {
+                nativeProcess.destroyForcibly();
+                nativeProcess = null;
+            }
+            nativeWriter = null;
+            nativeReady = false;
+            searchRunning = false;
+            lastNativeMultiPv = -1;
+            tryStartNativeBinary();
+        } catch (Exception e) {
+            logEval("SF_ERR recovery failed: " + e.getMessage());
         }
     }
 
@@ -256,7 +306,8 @@ public class StockfishEngine {
 
         if (nativeReady) {
             synchronized (syncLock) {
-                stopAndWaitLocked();
+                stopAndWaitReadyLocked();
+                long mySearchId = ++activeSearchId;
                 syncBestLine = null;
                 syncBestMove = "";
                 syncDone = false;
@@ -266,7 +317,10 @@ public class StockfishEngine {
                         ? ("go movetime " + clampedTimeMs)
                         : ("go depth " + clampedDepth);
                 long startNs = System.nanoTime();
-                sendNativeUci("setoption name MultiPV value " + clampedPv);
+                if (lastNativeMultiPv != clampedPv) {
+                    sendNativeUci("setoption name MultiPV value " + clampedPv);
+                    lastNativeMultiPv = clampedPv;
+                }
                 sendNativeUci("position fen " + fen);
                 synchronized (searchStateLock) {
                     searchRunning = true;
@@ -281,12 +335,28 @@ public class StockfishEngine {
                     if (rem <= 0) break;
                     try { syncLock.wait(rem); } catch (InterruptedException e) { break; }
                 }
+                boolean timedOut = !syncDone;
                 syncMode = false;
+                if (timedOut) {
+                    logEval("SF_TIMEOUT cmd=\"" + goCmd + "\" after " + waitMs + "ms; stopping & recovering");
+                    sendNativeUci("stop");
+                    synchronized (searchStateLock) {
+                        long stopEnd = System.currentTimeMillis() + 1200L;
+                        while (searchRunning) {
+                            long r = stopEnd - System.currentTimeMillis();
+                            if (r <= 0) { searchRunning = false; break; }
+                            try { searchStateLock.wait(r); } catch (InterruptedException e) { break; }
+                        }
+                    }
+                    if (!waitReadyOkLocked(1500L)) {
+                        recoverNativeEngineLocked();
+                    }
+                }
                 long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
                 int reachedDepth = syncBestLine != null ? syncBestLine.depth : 0;
-                logEval("SF_EVAL cmd=\"" + goCmd + "\" elapsedMs=" + elapsedMs
-                        + " depth=" + reachedDepth + " bestmove=" + syncBestMove);
-                sendNativeUci("setoption name MultiPV value " + this.multiPv);
+                long nps = syncBestLine != null ? syncBestLine.nps : 0L;
+                logEval("SF_EVAL id=" + mySearchId + " cmd=\"" + goCmd + "\" elapsedMs=" + elapsedMs
+                        + " depth=" + reachedDepth + " nps=" + nps + " bestmove=" + syncBestMove);
                 if (syncBestLine != null) return syncBestLine;
                 if (syncBestMove != null && !syncBestMove.isEmpty()) {
                     AnalysisLine fallback = new AnalysisLine();
@@ -326,7 +396,20 @@ public class StockfishEngine {
 
     public void start() {
         if (tryStartNativeBinary()) return;
-        mainHandler.post(this::initWebView);
+        postMain(this::initWebView);
+    }
+
+    private static boolean cpuSupportsDotprod() {
+        try (BufferedReader br = new BufferedReader(new java.io.FileReader("/proc/cpuinfo"))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                if (line.toLowerCase(java.util.Locale.US).contains("asimddp")
+                        || line.toLowerCase(java.util.Locale.US).contains("dotprod")) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {}
+        return false;
     }
 
     private boolean tryStartNativeBinary() {
@@ -336,11 +419,19 @@ public class StockfishEngine {
                 bin = new File(customBinaryPath);
             } else {
                 String libDir = context.getApplicationInfo().nativeLibraryDir;
-                bin = new File(libDir, "libstockfish.so");
-                if (!bin.exists()) bin = new File(libDir, "libstockfish19.so");
+                File dotprod = new File(libDir, "libstockfish_dotprod.so");
+                if (cpuSupportsDotprod() && dotprod.exists() && dotprod.canExecute()) {
+                    bin = dotprod;
+                } else {
+                    bin = new File(libDir, "libstockfish.so");
+                    if (!bin.exists()) bin = new File(libDir, "libstockfish19.so");
+                }
             }
             if (!bin.exists() || !bin.canExecute()) return false;
 
+            uciOk = false;
+            readyOk = false;
+            lastNativeMultiPv = -1;
             nativeProcess = new ProcessBuilder(bin.getAbsolutePath()).redirectErrorStream(true).start();
             nativeWriter = new BufferedWriter(new OutputStreamWriter(nativeProcess.getOutputStream()));
             BufferedReader reader = new BufferedReader(new InputStreamReader(nativeProcess.getInputStream()));
@@ -355,9 +446,20 @@ public class StockfishEngine {
             });
 
             sendNativeUci("uci");
+            long uciEnd = System.currentTimeMillis() + 3000L;
+            synchronized (readyLock) {
+                while (!uciOk) {
+                    long rem = uciEnd - System.currentTimeMillis();
+                    if (rem <= 0) break;
+                    try { readyLock.wait(rem); } catch (InterruptedException e) { break; }
+                }
+            }
             sendNativeUci("setoption name Threads value " + this.threads);
             sendNativeUci("setoption name Hash value " + this.hashMb);
+            sendNativeUci("setoption name MultiPV value " + this.multiPv);
+            lastNativeMultiPv = this.multiPv;
             if (chess960) sendNativeUci("setoption name UCI_Chess960 value true");
+            waitReadyOkLocked(5000L);
             nativeReady = true;
             notifyStatus(engineName + " Native Ready", true);
             return true;
@@ -413,7 +515,7 @@ public class StockfishEngine {
     }
 
     public void analyzeFen(String fen) {
-        if (!isValidFen(fen)) return;
+        if (reportActive || !isValidFen(fen)) return;
         String[] parts = fen.split("\\s+");
         final String turn = parts.length > 1 ? parts[1] : "w";
         final int gen = ++searchGeneration;
@@ -427,14 +529,19 @@ public class StockfishEngine {
 
         if (nativeReady) {
             uciCmdExecutor.execute(() -> {
-                if (gen != searchGeneration) return;
+                if (reportActive || gen != searchGeneration) return;
                 synchronized (syncLock) {
-                    if (gen != searchGeneration) return;
-                    stopAndWaitLocked();
-                    if (gen != searchGeneration) return;
+                    if (reportActive || gen != searchGeneration) return;
+                    stopAndWaitReadyLocked();
+                    if (reportActive || gen != searchGeneration) return;
                     currentTurn = turn;
-                    sendNativeUci("setoption name MultiPV value " + snapMultiPv);
-                    sendNativeUci("setoption name UCI_Chess960 value " + (snapChess960 ? "true" : "false"));
+                    lastUiUpdateDepth = -1;
+                    lastUiUpdateMs = 0;
+                    if (lastNativeMultiPv != snapMultiPv) {
+                        sendNativeUci("setoption name MultiPV value " + snapMultiPv);
+                        lastNativeMultiPv = snapMultiPv;
+                    }
+                    if (snapChess960) sendNativeUci("setoption name UCI_Chess960 value true");
                     sendNativeUci("position fen " + fen);
                     synchronized (searchStateLock) {
                         searchRunning = true;
@@ -499,6 +606,21 @@ public class StockfishEngine {
 
     private void handleUciLine(String line) {
         if (line == null) return;
+        String trimmed = line.trim();
+        if ("uciok".equals(trimmed)) {
+            synchronized (readyLock) {
+                uciOk = true;
+                readyLock.notifyAll();
+            }
+            return;
+        }
+        if ("readyok".equals(trimmed)) {
+            synchronized (readyLock) {
+                readyOk = true;
+                readyLock.notifyAll();
+            }
+            return;
+        }
         if (line.startsWith("id name ")) {
             String name = line.substring(8).trim();
             if (!name.isEmpty()) {
@@ -522,6 +644,7 @@ public class StockfishEngine {
                 }
                 return;
             }
+            if (reportActive) return;
             postMain(() -> {
                 if (listener != null) listener.onBestMove(bm);
             });
@@ -533,6 +656,13 @@ public class StockfishEngine {
             if (info.multipv == 1) syncBestLine = info;
             return;
         }
+        if (reportActive) return;
+        long now = System.currentTimeMillis();
+        if (now - lastUiUpdateMs < 180 && !(info.depth > lastUiUpdateDepth && now - lastUiUpdateMs >= 80)) {
+            return;
+        }
+        lastUiUpdateMs = now;
+        lastUiUpdateDepth = info.depth;
         postMain(() -> {
             if (listener != null) listener.onAnalysisUpdate(info);
         });

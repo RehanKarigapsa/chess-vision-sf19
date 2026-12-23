@@ -176,7 +176,7 @@ public class MainActivity extends Activity {
 
     private char editorSelectedPiece = 'P';
     private String engineStatusText = "Starting Stockfish 19…";
-    private String versionName = "2.7.0";
+    private String versionName = "2.8.0";
 
     // UI Views
     private FrameLayout rootFrame;
@@ -1816,6 +1816,7 @@ public class MainActivity extends Activity {
     }
 
     private void triggerAnalysisIfActive() {
+        if (this.reviewUiState == REVIEW_RUNNING) return;
         for (int i = 0; i < 3; i++) this.pvLines[i] = null;
         this.boardView.setCandidateMoves(null);
         if (this.appMode == MODE_EDITOR || this.appMode == MODE_PUZZLE) return;
@@ -3233,6 +3234,7 @@ public class MainActivity extends Activity {
                     this, M3Expressive.surfaceLow(), M3Expressive.outlineVariant(), 1f, 22f));
             stopBtn.setOnClickListener(v -> {
                 this.reviewCancelRequested = true;
+                if (this.engine != null) this.engine.setReportActive(false);
                 this.reviewUiState = REVIEW_SETUP;
                 if (this.reviewBanner != null) this.reviewBanner.setVisibility(View.GONE);
                 renderGameReviewBar();
@@ -3896,7 +3898,7 @@ public class MainActivity extends Activity {
         final int linesCount = isDeep ? deepEngineLines : 1;
 
         this.analysisRunning = false;
-        if (this.engine != null) this.engine.stopAnalysis();
+        if (this.engine != null) this.engine.setReportActive(true);
         this.reviewCancelRequested = false;
         this.reviewInBackground = false;
         this.reviewUiState = REVIEW_RUNNING;
@@ -3920,162 +3922,170 @@ public class MainActivity extends Activity {
         final String startFen = this.game.getInitialFen();
 
         bgExecutor.execute(() -> {
-            GameAnalyzer.GameReport rep = new GameAnalyzer.GameReport();
-            ChessGame sim = new ChessGame();
-            if (startFen != null && !startFen.isEmpty()) sim.loadFen(startFen);
-            int total = movesCopy.size();
-            int prevCp = 20;
-            rep.evalGraphCp.add(prevCp);
-            double wAccSum = 0, bAccSum = 0;
-            long wLossSum = 0, bLossSum = 0;
-            int wCount = 0, bCount = 0;
-            double openSum = 0, midSum = 0, endSum = 0;
-            int openN = 0, midN = 0, endN = 0;
+            try {
+                GameAnalyzer.GameReport rep = new GameAnalyzer.GameReport();
+                ChessGame sim = new ChessGame();
+                if (startFen != null && !startFen.isEmpty()) sim.loadFen(startFen);
+                int total = movesCopy.size();
+                int prevCp = 20;
+                rep.evalGraphCp.add(prevCp);
+                double wAccSum = 0, bAccSum = 0;
+                long wLossSum = 0, bLossSum = 0;
+                int wCount = 0, bCount = 0;
+                double openSum = 0, midSum = 0, endSum = 0;
+                int openN = 0, midN = 0, endN = 0;
 
-            StringBuilder pgn = new StringBuilder();
-            pgn.append("[Event \"Chess Vision SF19 Game Report\"]\n\n");
+                StringBuilder pgn = new StringBuilder();
+                pgn.append("[Event \"Chess Vision SF19 Game Report\"]\n\n");
 
-            for (int i = 0; i < total; i++) {
-                if (reviewCancelRequested) return;
-                String uci = movesCopy.get(i);
-                boolean white = sim.isWhiteTurn();
-                String fenBefore = sim.getFen();
-                boolean onlyOne = sim.getLegalMoves().size() == 1;
-                int evalD = targetDepth;
-                int evalT = targetTimeMs;
-                if (smartAnalysis) {
-                    int legals = sim.getLegalMoves().size();
-                    if (useTime) {
-                        evalT = legals > 30 ? Math.min(10000, (int) (evalT * 1.25)) : Math.max(200, (int) (evalT * 0.85));
-                    } else {
-                        evalD = legals > 30 ? Math.min(30, evalD + 2) : Math.max(1, evalD - 1);
+                StockfishEngine.AnalysisLine carriedLine = null;
+                for (int i = 0; i < total; i++) {
+                    if (reviewCancelRequested) return;
+                    String uci = movesCopy.get(i);
+                    boolean white = sim.isWhiteTurn();
+                    String fenBefore = sim.getFen();
+                    boolean onlyOne = sim.getLegalMoves().size() == 1;
+                    int evalD = targetDepth;
+                    int evalT = targetTimeMs;
+                    if (smartAnalysis) {
+                        int legals = sim.getLegalMoves().size();
+                        if (useTime) {
+                            evalT = legals > 30 ? Math.min(10000, (int) (evalT * 1.25)) : Math.max(200, (int) (evalT * 0.85));
+                        } else {
+                            evalD = legals > 30 ? Math.min(30, evalD + 2) : Math.max(1, evalD - 1);
+                        }
                     }
+
+                    StockfishEngine.AnalysisLine bestBefore = (carriedLine != null && !smartAnalysis)
+                            ? carriedLine
+                            : engine.evaluatePositionSync(fenBefore, evalD, evalT, useTime, linesCount);
+                    String bestUci = (bestBefore != null && bestBefore.bestMoveUci != null) ? bestBefore.bestMoveUci : uci;
+                    String bestSan = sim.uciToSan(bestUci);
+                    String bestPv = (bestBefore != null && bestBefore.pv != null) ? bestBefore.pv : bestUci;
+                    int evalBefore = (bestBefore != null && bestBefore.scoreMate != null)
+                            ? (bestBefore.scoreMate > 0 ? 1500 : -1500)
+                            : ((bestBefore != null && bestBefore.scoreCp != null) ? bestBefore.scoreCp : prevCp);
+
+                    String playedSan = sim.uciToSan(uci);
+                    sim.makeUciMove(uci);
+
+                    StockfishEngine.AnalysisLine afterLine = engine.evaluatePositionSync(sim.getFen(), evalD, evalT, useTime, linesCount);
+                    carriedLine = afterLine;
+                    int evalAfter = (afterLine != null && afterLine.scoreMate != null)
+                            ? (afterLine.scoreMate > 0 ? 1500 : -1500)
+                            : ((afterLine != null && afterLine.scoreCp != null) ? afterLine.scoreCp : evalBefore);
+
+                    int evalBeforeMover = white ? evalBefore : -evalBefore;
+                    int evalAfterMover = white ? evalAfter : -evalAfter;
+                    int loss = uci.equalsIgnoreCase(bestUci) ? 0 : Math.max(0, evalBeforeMover - evalAfterMover);
+
+                    GameAnalyzer.Classification cls = GameAnalyzer.classify(loss, uci.equalsIgnoreCase(bestUci),
+                            onlyOne, evalBeforeMover, evalAfterMover);
+
+                    GameAnalyzer.MoveReport mr = new GameAnalyzer.MoveReport();
+                    mr.ply = i + 1;
+                    mr.whiteMove = white;
+                    mr.fenBefore = fenBefore;
+                    mr.playedSan = playedSan;
+                    mr.playedUci = uci;
+                    mr.bestUci = bestUci;
+                    mr.bestSan = bestSan;
+                    mr.bestPv = bestPv;
+                    mr.evalBeforeCp = evalBefore;
+                    mr.evalAfterCp = evalAfter;
+                    mr.cpLoss = loss;
+                    mr.classification = cls;
+                    mr.critical = loss >= 100 || cls == GameAnalyzer.Classification.MISSED_WIN;
+                    mr.explanation = GameAnalyzer.buildExplanation(mr);
+                    rep.moves.add(mr);
+                    rep.evalGraphCp.add(evalAfter);
+
+                    double moveAcc = Math.max(0.0, Math.min(100.0, 103.1668 * Math.exp(-0.0045 * loss) - 3.1668));
+                    if (i < 20) { openSum += moveAcc; openN++; }
+                    else if (i < 50) { midSum += moveAcc; midN++; }
+                    else { endSum += moveAcc; endN++; }
+
+                    if (white) {
+                        wAccSum += moveAcc; wLossSum += loss; wCount++;
+                        if (cls == GameAnalyzer.Classification.INACCURACY) rep.whiteInaccuracies++;
+                        else if (cls == GameAnalyzer.Classification.MISTAKE) rep.whiteMistakes++;
+                        else if (cls == GameAnalyzer.Classification.MISSED_WIN) rep.whiteMissedWins++;
+                        else if (cls == GameAnalyzer.Classification.BLUNDER) rep.whiteBlunders++;
+                    } else {
+                        bAccSum += moveAcc; bLossSum += loss; bCount++;
+                        if (cls == GameAnalyzer.Classification.INACCURACY) rep.blackInaccuracies++;
+                        else if (cls == GameAnalyzer.Classification.MISTAKE) rep.blackMistakes++;
+                        else if (cls == GameAnalyzer.Classification.MISSED_WIN) rep.blackMissedWins++;
+                        else if (cls == GameAnalyzer.Classification.BLUNDER) rep.blackBlunders++;
+                    }
+
+                    if (white) pgn.append((i / 2) + 1).append(". ");
+                    pgn.append(playedSan);
+                    if (cls == GameAnalyzer.Classification.INACCURACY) pgn.append("?! {Best: ").append(bestSan).append("}");
+                    else if (cls == GameAnalyzer.Classification.MISTAKE) pgn.append("? {Best: ").append(bestSan).append("}");
+                    else if (cls == GameAnalyzer.Classification.MISSED_WIN) pgn.append("? {Missed win, best: ").append(bestSan).append("}");
+                    else if (cls == GameAnalyzer.Classification.BLUNDER) pgn.append("?? {Best: ").append(bestSan).append("}");
+                    pgn.append(' ');
+
+                    prevCp = evalAfter;
+
+                    final int pct = ((i + 1) * 100) / total;
+                    final int fEval = evalAfter;
+                    final int fDepth = afterLine != null && afterLine.depth > 0 ? afterLine.depth : evalD;
+                    final String fUci = uci;
+                    final String fBest = bestUci;
+                    final GameAnalyzer.MoveReport fMr = mr;
+                    uiHandler.post(() -> {
+                        if (reviewCancelRequested || isFinishing() || isDestroyed()) return;
+                        int[] fr = ChessGame.parseSq(fUci.substring(0, 2));
+                        int[] to = ChessGame.parseSq(fUci.substring(2, 4));
+                        char mp = fr != null ? game.getPiece(fr[0], fr[1]) : '.';
+                        if (game.makeUciMove(fUci)) {
+                            playedUci.add(fUci);
+                            if (fr != null && to != null && boardView != null) {
+                                boardView.animateMove(fr[0], fr[1], to[0], to[1], mp);
+                                boardView.setMoveBadge(to[0], to[1], badgeSymbol(fMr.classification),
+                                        Color.parseColor(fMr.classification.colorHex));
+                            }
+                            if (fBest != null && !fBest.equalsIgnoreCase(fUci)) {
+                                boardView.setBestMoveUci(fBest);
+                            }
+                        }
+                        evalBarView.setEval(fEval, null, fDepth);
+                        reviewProgressPct = pct;
+                        renderMoveStrip();
+                        updatePlayerLabels();
+                        renderGameReviewBar();
+                    });
                 }
 
-                StockfishEngine.AnalysisLine bestBefore = engine.evaluatePositionSync(fenBefore, evalD, evalT, useTime, linesCount);
-                String bestUci = (bestBefore != null && bestBefore.bestMoveUci != null) ? bestBefore.bestMoveUci : uci;
-                String bestSan = sim.uciToSan(bestUci);
-                String bestPv = (bestBefore != null && bestBefore.pv != null) ? bestBefore.pv : bestUci;
-                int evalBefore = (bestBefore != null && bestBefore.scoreMate != null)
-                        ? (bestBefore.scoreMate > 0 ? 1500 : -1500)
-                        : ((bestBefore != null && bestBefore.scoreCp != null) ? bestBefore.scoreCp : prevCp);
+                if (reviewCancelRequested) return;
+                rep.whiteAccuracy = wCount > 0 ? wAccSum / wCount : 100.0;
+                rep.blackAccuracy = bCount > 0 ? bAccSum / bCount : 100.0;
+                rep.whiteAcpl = wCount > 0 ? (double) wLossSum / wCount : 0.0;
+                rep.blackAcpl = bCount > 0 ? (double) bLossSum / bCount : 0.0;
+                rep.openingAcc = openN > 0 ? openSum / openN : 100.0;
+                rep.middlegameAcc = midN > 0 ? midSum / midN : 100.0;
+                rep.endgameAcc = endN > 0 ? endSum / endN : 100.0;
+                pgn.append(sim.getGameResult());
+                rep.annotatedPgn = pgn.toString().trim();
 
-                String playedSan = sim.uciToSan(uci);
-                sim.makeUciMove(uci);
-
-                StockfishEngine.AnalysisLine afterLine = engine.evaluatePositionSync(sim.getFen(), evalD, evalT, useTime, linesCount);
-                int evalAfter = (afterLine != null && afterLine.scoreMate != null)
-                        ? (afterLine.scoreMate > 0 ? 1500 : -1500)
-                        : ((afterLine != null && afterLine.scoreCp != null) ? afterLine.scoreCp : evalBefore);
-
-                int evalBeforeMover = white ? evalBefore : -evalBefore;
-                int evalAfterMover = white ? evalAfter : -evalAfter;
-                int loss = uci.equalsIgnoreCase(bestUci) ? 0 : Math.max(0, evalBeforeMover - evalAfterMover);
-
-                GameAnalyzer.Classification cls = GameAnalyzer.classify(loss, uci.equalsIgnoreCase(bestUci),
-                        onlyOne, evalBeforeMover, evalAfterMover);
-
-                GameAnalyzer.MoveReport mr = new GameAnalyzer.MoveReport();
-                mr.ply = i + 1;
-                mr.whiteMove = white;
-                mr.fenBefore = fenBefore;
-                mr.playedSan = playedSan;
-                mr.playedUci = uci;
-                mr.bestUci = bestUci;
-                mr.bestSan = bestSan;
-                mr.bestPv = bestPv;
-                mr.evalBeforeCp = evalBefore;
-                mr.evalAfterCp = evalAfter;
-                mr.cpLoss = loss;
-                mr.classification = cls;
-                mr.critical = loss >= 100 || cls == GameAnalyzer.Classification.MISSED_WIN;
-                mr.explanation = GameAnalyzer.buildExplanation(mr);
-                rep.moves.add(mr);
-                rep.evalGraphCp.add(evalAfter);
-
-                double moveAcc = Math.max(0.0, Math.min(100.0, 103.1668 * Math.exp(-0.0045 * loss) - 3.1668));
-                if (i < 20) { openSum += moveAcc; openN++; }
-                else if (i < 50) { midSum += moveAcc; midN++; }
-                else { endSum += moveAcc; endN++; }
-
-                if (white) {
-                    wAccSum += moveAcc; wLossSum += loss; wCount++;
-                    if (cls == GameAnalyzer.Classification.INACCURACY) rep.whiteInaccuracies++;
-                    else if (cls == GameAnalyzer.Classification.MISTAKE) rep.whiteMistakes++;
-                    else if (cls == GameAnalyzer.Classification.MISSED_WIN) rep.whiteMissedWins++;
-                    else if (cls == GameAnalyzer.Classification.BLUNDER) rep.whiteBlunders++;
-                } else {
-                    bAccSum += moveAcc; bLossSum += loss; bCount++;
-                    if (cls == GameAnalyzer.Classification.INACCURACY) rep.blackInaccuracies++;
-                    else if (cls == GameAnalyzer.Classification.MISTAKE) rep.blackMistakes++;
-                    else if (cls == GameAnalyzer.Classification.MISSED_WIN) rep.blackMissedWins++;
-                    else if (cls == GameAnalyzer.Classification.BLUNDER) rep.blackBlunders++;
-                }
-
-                if (white) pgn.append((i / 2) + 1).append(". ");
-                pgn.append(playedSan);
-                if (cls == GameAnalyzer.Classification.INACCURACY) pgn.append("?! {Best: ").append(bestSan).append("}");
-                else if (cls == GameAnalyzer.Classification.MISTAKE) pgn.append("? {Best: ").append(bestSan).append("}");
-                else if (cls == GameAnalyzer.Classification.MISSED_WIN) pgn.append("? {Missed win, best: ").append(bestSan).append("}");
-                else if (cls == GameAnalyzer.Classification.BLUNDER) pgn.append("?? {Best: ").append(bestSan).append("}");
-                pgn.append(' ');
-
-                prevCp = evalAfter;
-
-                final int pct = ((i + 1) * 100) / total;
-                final int fEval = evalAfter;
-                final int fDepth = evalD;
-                final String fUci = uci;
-                final String fBest = bestUci;
-                final GameAnalyzer.MoveReport fMr = mr;
                 uiHandler.post(() -> {
                     if (reviewCancelRequested || isFinishing() || isDestroyed()) return;
-                    int[] fr = ChessGame.parseSq(fUci.substring(0, 2));
-                    int[] to = ChessGame.parseSq(fUci.substring(2, 4));
-                    char mp = fr != null ? game.getPiece(fr[0], fr[1]) : '.';
-                    if (game.makeUciMove(fUci)) {
-                        playedUci.add(fUci);
-                        if (fr != null && to != null && boardView != null) {
-                            boardView.animateMove(fr[0], fr[1], to[0], to[1], mp);
-                            boardView.setMoveBadge(to[0], to[1], badgeSymbol(fMr.classification),
-                                    Color.parseColor(fMr.classification.colorHex));
-                        }
-                        if (fBest != null && !fBest.equalsIgnoreCase(fUci)) {
-                            boardView.setBestMoveUci(fBest);
-                        }
+                    lastReport = rep;
+                    reviewUiState = REVIEW_DONE;
+                    if (reviewBanner != null) reviewBanner.setVisibility(View.GONE);
+                    evalGraphView.setEvals(rep.evalGraphCp);
+                    refreshAllUi();
+                    if (!reviewInBackground) {
+                        showFullGameReportSheet(rep);
+                    } else {
+                        Toast.makeText(this, "Game analysis complete! Tap Full Report.", Toast.LENGTH_LONG).show();
                     }
-                    evalBarView.setEval(fEval, null, fDepth);
-                    reviewProgressPct = pct;
-                    renderMoveStrip();
-                    updatePlayerLabels();
-                    renderGameReviewBar();
                 });
+            } finally {
+                if (this.engine != null) this.engine.setReportActive(false);
             }
-
-            if (reviewCancelRequested) return;
-            rep.whiteAccuracy = wCount > 0 ? wAccSum / wCount : 100.0;
-            rep.blackAccuracy = bCount > 0 ? bAccSum / bCount : 100.0;
-            rep.whiteAcpl = wCount > 0 ? (double) wLossSum / wCount : 0.0;
-            rep.blackAcpl = bCount > 0 ? (double) bLossSum / bCount : 0.0;
-            rep.openingAcc = openN > 0 ? openSum / openN : 100.0;
-            rep.middlegameAcc = midN > 0 ? midSum / midN : 100.0;
-            rep.endgameAcc = endN > 0 ? endSum / endN : 100.0;
-            pgn.append(sim.getGameResult());
-            rep.annotatedPgn = pgn.toString().trim();
-
-            uiHandler.post(() -> {
-                if (reviewCancelRequested || isFinishing() || isDestroyed()) return;
-                lastReport = rep;
-                reviewUiState = REVIEW_DONE;
-                if (reviewBanner != null) reviewBanner.setVisibility(View.GONE);
-                evalGraphView.setEvals(rep.evalGraphCp);
-                refreshAllUi();
-                if (!reviewInBackground) {
-                    showFullGameReportSheet(rep);
-                } else {
-                    Toast.makeText(this, "Game analysis complete! Tap Full Report.", Toast.LENGTH_LONG).show();
-                }
-            });
         });
     }
 

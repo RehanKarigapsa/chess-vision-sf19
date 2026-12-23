@@ -58,6 +58,12 @@ jobs:
           fi
           cp "$ENGINE_BIN" app/src/main/jniLibs/arm64-v8a/libstockfish.so
           chmod +x app/src/main/jniLibs/arm64-v8a/libstockfish.so
+          DOTPROD_BIN=$(find /tmp/sf19 -type f -name "*dotprod*" ! -name "*.tar.gz" | head -n 1 || true)
+          if [ -n "$DOTPROD_BIN" ] && [ -s "$DOTPROD_BIN" ]; then
+            echo "Found dotprod binary: $DOTPROD_BIN"
+            cp "$DOTPROD_BIN" app/src/main/jniLibs/arm64-v8a/libstockfish_dotprod.so
+            chmod +x app/src/main/jniLibs/arm64-v8a/libstockfish_dotprod.so
+          fi
 
       - name: Verify libstockfish.so exists (fail if missing)
         run: |
