@@ -177,7 +177,7 @@ public class MainActivity extends Activity {
 
     private char editorSelectedPiece = 'P';
     private String engineStatusText = "Starting Stockfish 19…";
-    private String versionName = "2.8.1";
+    private String versionName = "2.9.0";
 
     // UI Views
     private FrameLayout rootFrame;
@@ -205,6 +205,9 @@ public class MainActivity extends Activity {
     private TextView reviewBannerTextView;
     private TextView whyBlunderBtn;
     private LinearLayout gameReviewBar;
+    private TextView reviewPctView = null;
+    private int renderedReviewBarState = -1;
+    private long lastReviewUiDrawMs = 0L;
 
     // Navigation Drawer
     private View drawerScrim;
@@ -323,8 +326,28 @@ public class MainActivity extends Activity {
             stopService(new Intent(this, ScreenCaptureService.class));
         } catch (Exception ignored) {}
 
-        // If multi-game PGN, take the first game directly so we never show an import popup
         List<String> multi = ChessGame.splitPgnGames(txt);
+        if (multi.size() > 1) {
+            String[] titles = new String[multi.size()];
+            for (int i = 0; i < multi.size(); i++) {
+                ChessGame tmp = new ChessGame();
+                tmp.loadPgn(multi.get(i));
+                titles[i] = "Game " + (i + 1) + ": " + tmp.getHeaderWhite() + " vs " + tmp.getHeaderBlack()
+                        + " (" + tmp.getUciHistory().size() + " plies)";
+            }
+            showM3MenuDialog("Select Game (" + multi.size() + ")", titles, idx -> {
+                if (loadSinglePgn(multi.get(idx))) {
+                    setAppMode(MODE_ANALYSIS, 2);
+                    this.lastReport = null;
+                    this.reviewUiState = REVIEW_SETUP;
+                    this.reviewInBackground = false;
+                    this.reviewProgressPct = 0;
+                    if (!this.playedUci.isEmpty()) startLiveGameReview(false);
+                    else refreshAllUi();
+                }
+            });
+            return;
+        }
         String single = multi.isEmpty() ? txt : multi.get(0);
 
         boolean loaded;
@@ -3088,10 +3111,10 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "Paste or type PGN moves first", Toast.LENGTH_SHORT).show();
                 return;
             }
-            if (loadPgnOrFen(raw)) {
-                dlg.dismiss();
+            loadPgnOrFen(raw, () -> {
+                if (dlg.isShowing()) dlg.dismiss();
                 enterGameReviewSetup();
-            }
+            });
         });
 
         fetchLichessBtn.setOnClickListener(v -> {
@@ -3156,9 +3179,17 @@ public class MainActivity extends Activity {
         if (this.gameReviewBar == null) return;
         if (this.reviewUiState == REVIEW_NONE || this.appMode == MODE_EDITOR) {
             this.gameReviewBar.setVisibility(View.GONE);
+            this.renderedReviewBarState = -1;
+            this.reviewPctView = null;
             return;
         }
         this.gameReviewBar.setVisibility(View.VISIBLE);
+        if (this.reviewUiState == REVIEW_RUNNING && this.renderedReviewBarState == REVIEW_RUNNING && this.reviewPctView != null) {
+            this.reviewPctView.setText(this.reviewProgressPct + "%");
+            return;
+        }
+        this.renderedReviewBarState = this.reviewUiState;
+        this.reviewPctView = null;
         this.gameReviewBar.removeAllViews();
         final int accentBlue = Color.parseColor("#4C8DF6");
 
@@ -3199,6 +3230,7 @@ public class MainActivity extends Activity {
         } else if (this.reviewUiState == REVIEW_RUNNING) {
             this.gameReviewBar.setOrientation(LinearLayout.HORIZONTAL);
             TextView pctView = new TextView(this);
+            this.reviewPctView = pctView;
             pctView.setText(this.reviewProgressPct + "%");
             pctView.setTextColor(Color.parseColor("#FFD54F"));
             pctView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
@@ -3220,6 +3252,7 @@ public class MainActivity extends Activity {
             bgBtn.setBackground(M3Expressive.rippleSurface(this, accentBlue, Color.argb(60, 255, 255, 255), 22f));
             bgBtn.setOnClickListener(v -> {
                 this.reviewInBackground = true;
+                this.renderedReviewBarState = -1;
                 Toast.makeText(this, "Continuing analysis in background…", Toast.LENGTH_SHORT).show();
                 renderGameReviewBar();
             });
@@ -4046,23 +4079,26 @@ public class MainActivity extends Activity {
                         if (reviewCancelRequested || reviewSessionSeq.get() != sessionId || isFinishing() || isDestroyed()) return;
                         int[] fr = ChessGame.parseSq(fUci.substring(0, 2));
                         int[] to = ChessGame.parseSq(fUci.substring(2, 4));
-                        char mp = fr != null ? game.getPiece(fr[0], fr[1]) : '.';
                         if (game.makeUciMove(fUci)) {
                             playedUci.add(fUci);
-                            if (fr != null && to != null && boardView != null) {
-                                boardView.animateMove(fr[0], fr[1], to[0], to[1], mp);
+                            if (to != null && boardView != null) {
                                 boardView.setMoveBadge(to[0], to[1], badgeSymbol(fMr.classification),
                                         Color.parseColor(fMr.classification.colorHex));
                             }
-                            if (fBest != null && !fBest.equalsIgnoreCase(fUci)) {
+                            if (fBest != null && !fBest.equalsIgnoreCase(fUci) && boardView != null) {
                                 boardView.setBestMoveUci(fBest);
                             }
                         }
                         evalBarView.setEval(fEval, null, fDepth);
                         reviewProgressPct = pct;
-                        renderMoveStrip();
-                        updatePlayerLabels();
                         renderGameReviewBar();
+                        long nowUi = System.currentTimeMillis();
+                        if (pct == 100 || nowUi - lastReviewUiDrawMs >= 140) {
+                            lastReviewUiDrawMs = nowUi;
+                            if (boardView != null) boardView.invalidate();
+                            renderMoveStrip();
+                            updatePlayerLabels();
+                        }
                     });
                 }
 
@@ -4398,6 +4434,10 @@ public class MainActivity extends Activity {
     }
 
     private boolean loadPgnOrFen(String raw) {
+        return loadPgnOrFen(raw, null);
+    }
+
+    private boolean loadPgnOrFen(String raw, Runnable onLoaded) {
         String txt = raw == null ? "" : raw.trim();
         if (txt.isEmpty()) return false;
         if (txt.contains("/") && !txt.contains("[") && game.loadFen(txt)) {
@@ -4406,6 +4446,7 @@ public class MainActivity extends Activity {
             forwardUci.clear();
             setAppMode(MODE_ANALYSIS, 0);
             triggerAnalysisIfActive();
+            if (onLoaded != null) onLoaded.run();
             return true;
         }
         List<String> multi = ChessGame.splitPgnGames(txt);
@@ -4414,15 +4455,19 @@ public class MainActivity extends Activity {
             for (int i = 0; i < multi.size(); i++) {
                 ChessGame tmp = new ChessGame();
                 tmp.loadPgn(multi.get(i));
-                titles[i] = "Game " + (i + 1) + ": " + tmp.getHeaderWhite() + " vs " + tmp.getHeaderBlack();
+                titles[i] = "Game " + (i + 1) + ": " + tmp.getHeaderWhite() + " vs " + tmp.getHeaderBlack()
+                        + " (" + tmp.getUciHistory().size() + " plies)";
             }
-            new AlertDialog.Builder(this)
-                    .setTitle("Select PGN Game (" + multi.size() + ")")
-                    .setItems(titles, (d, idx) -> loadSinglePgn(multi.get(idx)))
-                    .show();
+            showM3MenuDialog("Select PGN Game (" + multi.size() + ")", titles, idx -> {
+                if (loadSinglePgn(multi.get(idx)) && onLoaded != null) {
+                    onLoaded.run();
+                }
+            });
             return true;
         }
-        return loadSinglePgn(txt);
+        boolean ok = loadSinglePgn(txt);
+        if (ok && onLoaded != null) onLoaded.run();
+        return ok;
     }
 
     private boolean loadSinglePgn(String txt) {

@@ -230,6 +230,7 @@ public class StockfishEngine {
     private volatile boolean syncMode = false;
     private volatile boolean syncDone = false;
     private volatile AnalysisLine syncBestLine = null;
+    private volatile String syncLatestRawInfo = null;
     private volatile String syncBestMove = "";
 
     private void logEval(String msg) {
@@ -256,18 +257,17 @@ public class StockfishEngine {
     }
 
     private void stopAndWaitReadyLocked() {
-        if (searchRunning) {
-            sendNativeUci("stop");
-            long deadline = System.currentTimeMillis() + 1500L;
-            synchronized (searchStateLock) {
-                while (searchRunning) {
-                    long rem = deadline - System.currentTimeMillis();
-                    if (rem <= 0) {
-                        searchRunning = false;
-                        break;
-                    }
-                    try { searchStateLock.wait(rem); } catch (InterruptedException e) { break; }
+        if (!searchRunning) return;
+        sendNativeUci("stop");
+        long deadline = System.currentTimeMillis() + 1500L;
+        synchronized (searchStateLock) {
+            while (searchRunning) {
+                long rem = deadline - System.currentTimeMillis();
+                if (rem <= 0) {
+                    searchRunning = false;
+                    break;
                 }
+                try { searchStateLock.wait(rem); } catch (InterruptedException e) { break; }
             }
         }
         if (!waitReadyOkLocked(2000L)) {
@@ -309,6 +309,7 @@ public class StockfishEngine {
                 stopAndWaitReadyLocked();
                 long mySearchId = ++activeSearchId;
                 syncBestLine = null;
+                syncLatestRawInfo = null;
                 syncBestMove = "";
                 syncDone = false;
                 syncMode = true;
@@ -337,6 +338,10 @@ public class StockfishEngine {
                 }
                 boolean timedOut = !syncDone;
                 syncMode = false;
+                String rawInfo = syncLatestRawInfo;
+                if (rawInfo != null && syncBestLine == null) {
+                    syncBestLine = parseUciInfoLine(rawInfo, turn);
+                }
                 if (timedOut) {
                     logEval("SF_TIMEOUT cmd=\"" + goCmd + "\" after " + waitMs + "ms; stopping & recovering");
                     sendNativeUci("stop");
@@ -650,12 +655,15 @@ public class StockfishEngine {
             });
             return;
         }
-        AnalysisLine info = parseUciInfoLine(line, currentTurn);
-        if (info == null) return;
         if (syncMode) {
-            if (info.multipv == 1) syncBestLine = info;
+            if (line.startsWith("info ") && line.contains(" pv ") && line.contains(" score ")
+                    && (!line.contains(" multipv ") || line.contains(" multipv 1 "))) {
+                syncLatestRawInfo = line;
+            }
             return;
         }
+        AnalysisLine info = parseUciInfoLine(line, currentTurn);
+        if (info == null) return;
         if (reportActive) return;
         long now = System.currentTimeMillis();
         if (now - lastUiUpdateMs < 180 && !(info.depth > lastUiUpdateDepth && now - lastUiUpdateMs >= 80)) {

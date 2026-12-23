@@ -1054,7 +1054,8 @@ public class ChessGame {
         boolean seenMoves = false;
         for (String line : multiPgn.split("\\r?\\n")) {
             String t = line.trim();
-            if (t.startsWith("[Event ") && seenMoves && cur.length() > 0) {
+            boolean isHeaderStart = t.startsWith("[Event ") || (t.startsWith("[") && t.endsWith("\"]") && !t.startsWith("[%"));
+            if (seenMoves && cur.length() > 0 && (t.startsWith("[Event ") || (isHeaderStart && !t.startsWith("[FEN ")))) {
                 games.add(cur.toString().trim());
                 cur.setLength(0);
                 seenMoves = false;
@@ -1107,12 +1108,16 @@ public class ChessGame {
         int count = 0;
         for (String tok : clean.toString().trim().split("\\s+")) {
             if (tok.isEmpty()) continue;
-            if (tok.matches("\\d+\\.+") || tok.startsWith("$")) continue;
+            if (tok.matches("\\d+\\.+") || tok.startsWith("$") || "...".equals(tok)
+                    || "..".equals(tok) || "e.p.".equalsIgnoreCase(tok)) continue;
             if ("1-0".equals(tok) || "0-1".equals(tok) || "1/2-1/2".equals(tok) || "*".equals(tok)) {
                 if ("*".equals(headerResult)) headerResult = tok;
                 break;
             }
-            String san = tok.replaceFirst("^\\d+\\.+", "");
+            String san = tok.replaceFirst("^\\d+\\.+", "")
+                    .replace("e.p.", "")
+                    .replace('\u2013', '-')
+                    .replace('\u2014', '-');
             if (san.isEmpty()) continue;
             if (makeSanMove(san)) {
                 count++;
@@ -1127,7 +1132,8 @@ public class ChessGame {
 
     public boolean makeSanMove(String sanInput) {
         if (sanInput == null || sanInput.isEmpty()) return false;
-        String san = sanInput.replace("+", "").replace("#", "").replace("!", "").replace("?", "").trim();
+        String san = sanInput.replace("+", "").replace("#", "").replace("!", "").replace("?", "")
+                .replace('\u2013', '-').replace('\u2014', '-').trim();
         if (san.equals("O-O") || san.equals("0-0")) {
             for (Move m : getLegalMoves()) if (m.isCastleKing) return makeMove(m);
             return false;
