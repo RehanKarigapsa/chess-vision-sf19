@@ -770,4 +770,179 @@ public class ChessGame {
         }
         return true;
     }
+
+    public boolean[][] getAttackedSquares(boolean byWhite) {
+        boolean[][] att = new boolean[8][8];
+        for (int r = 0; r < 8; r++) {
+            for (int c = 0; c < 8; c++) {
+                att[r][c] = isSquareAttacked(r, c, byWhite);
+            }
+        }
+        return att;
+    }
+
+    public boolean isCheckmate() {
+        return getLegalMoves().isEmpty() && isKingInCheck(whiteTurn);
+    }
+
+    public boolean isStalemate() {
+        return getLegalMoves().isEmpty() && !isKingInCheck(whiteTurn);
+    }
+
+    public boolean isInsufficientMaterial() {
+        int minors = 0;
+        for (int r = 0; r < 8; r++) {
+            for (int c = 0; c < 8; c++) {
+                char p = Character.toUpperCase(board[r][c]);
+                if (p == 'P' || p == 'R' || p == 'Q') return false;
+                if (p == 'B' || p == 'N') minors++;
+            }
+        }
+        return minors <= 1;
+    }
+
+    public boolean isGameOver() {
+        return getLegalMoves().isEmpty() || isInsufficientMaterial() || halfMove >= 100;
+    }
+
+    public String getGameResult() {
+        if (isCheckmate()) return whiteTurn ? "0-1" : "1-0";
+        if (isStalemate() || isInsufficientMaterial() || halfMove >= 100) return "1/2-1/2";
+        return "*";
+    }
+
+    public String getGameStatusText() {
+        if (isCheckmate()) return whiteTurn ? "Checkmate · Black wins (0-1)" : "Checkmate · White wins (1-0)";
+        if (isStalemate()) return "Draw · Stalemate (1/2-1/2)";
+        if (isInsufficientMaterial()) return "Draw · Insufficient material";
+        if (halfMove >= 100) return "Draw · 50-move rule";
+        if (isKingInCheck(whiteTurn)) return (whiteTurn ? "White" : "Black") + " is in check";
+        return (whiteTurn ? "White" : "Black") + " to move";
+    }
+
+    public String uciToSan(String uci) {
+        if (uci == null || uci.length() < 4) return uci == null ? "" : uci;
+        for (Move m : getLegalMoves()) {
+            if (m.toUci().equalsIgnoreCase(uci)) {
+                StateSnapshot snap = captureSnapshot();
+                makeMove(m);
+                List<String> h = sanHistory;
+                String san = h.isEmpty() ? uci : h.get(h.size() - 1);
+                restoreSnapshot(snap);
+                return san;
+            }
+        }
+        return uci;
+    }
+
+    public boolean loadPgn(String pgn) {
+        if (pgn == null || pgn.trim().isEmpty()) return false;
+        reset();
+        StringBuilder body = new StringBuilder();
+        String fenHeader = null;
+        for (String line : pgn.split("\\r?\\n")) {
+            String t = line.trim();
+            if (t.startsWith("[")) {
+                if (t.startsWith("[FEN \"") && t.endsWith("\"]")) {
+                    fenHeader = t.substring(6, t.length() - 2);
+                }
+                continue;
+            }
+            body.append(' ').append(t);
+        }
+        if (fenHeader != null) {
+            loadFen(fenHeader);
+        }
+        // Strip {comments}, ;line comments, and nested (variations)
+        String raw = body.toString().replaceAll("\\{[^}]*\\}", " ");
+        StringBuilder clean = new StringBuilder();
+        int parenDepth = 0;
+        for (int i = 0; i < raw.length(); i++) {
+            char ch = raw.charAt(i);
+            if (ch == '(') { parenDepth++; continue; }
+            if (ch == ')') { if (parenDepth > 0) parenDepth--; continue; }
+            if (parenDepth == 0) clean.append(ch);
+        }
+        int count = 0;
+        for (String tok : clean.toString().trim().split("\\s+")) {
+            if (tok.isEmpty()) continue;
+            if (tok.matches("\\d+\\.+") || tok.startsWith("$")) continue;
+            if ("1-0".equals(tok) || "0-1".equals(tok) || "1/2-1/2".equals(tok) || "*".equals(tok)) break;
+            // Strip trailing move number prefix like "1.e4"
+            String san = tok.replaceFirst("^\\d+\\.+", "");
+            if (san.isEmpty()) continue;
+            if (makeSanMove(san)) {
+                count++;
+            } else if (makeUciMove(san)) {
+                count++;
+            } else {
+                break;
+            }
+        }
+        return count > 0 || fenHeader != null;
+    }
+
+    public boolean makeSanMove(String sanInput) {
+        if (sanInput == null || sanInput.isEmpty()) return false;
+        String san = sanInput.replace("+", "").replace("#", "").replace("!", "").replace("?", "").trim();
+        if (san.equals("O-O") || san.equals("0-0")) {
+            for (Move m : getLegalMoves()) if (m.isCastleKing) return makeMove(m);
+            return false;
+        }
+        if (san.equals("O-O-O") || san.equals("0-0-0")) {
+            for (Move m : getLegalMoves()) if (m.isCastleQueen) return makeMove(m);
+            return false;
+        }
+        char promo = '\0';
+        int eq = san.indexOf('=');
+        if (eq >= 0 && eq + 1 < san.length()) {
+            promo = Character.toLowerCase(san.charAt(eq + 1));
+            san = san.substring(0, eq);
+        }
+        char pieceType = 'P';
+        if (!san.isEmpty() && Character.isUpperCase(san.charAt(0)) && "KQRBN".indexOf(san.charAt(0)) >= 0) {
+            pieceType = san.charAt(0);
+            san = san.substring(1);
+        }
+        san = san.replace("x", "");
+        if (san.length() < 2) return false;
+        String destStr = san.substring(san.length() - 2);
+        int[] dest = parseSq(destStr);
+        if (dest == null) return false;
+        String disambig = san.substring(0, san.length() - 2);
+        int reqFile = -1, reqRank = -1;
+        for (int i = 0; i < disambig.length(); i++) {
+            char d = disambig.charAt(i);
+            if (d >= 'a' && d <= 'h') reqFile = d - 'a';
+            else if (d >= '1' && d <= '8') reqRank = '8' - d;
+        }
+        for (Move m : getLegalMoves()) {
+            if (m.toRow != dest[0] || m.toCol != dest[1]) continue;
+            char p = Character.toUpperCase(board[m.fromRow][m.fromCol]);
+            if (p != pieceType) continue;
+            if (reqFile >= 0 && m.fromCol != reqFile) continue;
+            if (reqRank >= 0 && m.fromRow != reqRank) continue;
+            if (promo != '\0' && m.promotion != promo) continue;
+            if (promo == '\0' && m.promotion != '\0' && m.promotion != 'q') continue;
+            return makeMove(m);
+        }
+        return false;
+    }
+
+    public String toPgn(String event, String white, String black) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("[Event \"").append(event == null ? "Chess Vision Analysis" : event).append("\"]\n");
+        sb.append("[White \"").append(white == null ? "White" : white).append("\"]\n");
+        sb.append("[Black \"").append(black == null ? "Black" : black).append("\"]\n");
+        String res = getGameResult();
+        sb.append("[Result \"").append(res).append("\"]\n\n");
+        for (int i = 0; i < sanHistory.size(); i++) {
+            if (i % 2 == 0) {
+                sb.append((i / 2) + 1).append(". ");
+            }
+            sb.append(sanHistory.get(i)).append(' ');
+        }
+        sb.append(res);
+        return sb.toString().trim();
+    }
 }

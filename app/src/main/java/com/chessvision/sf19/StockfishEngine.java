@@ -101,6 +101,22 @@ public class StockfishEngine {
         }
     }
 
+    public void setSkillLevel(int skillLevel) {
+        int s = Math.max(0, Math.min(20, skillLevel));
+        if (nativeReady) {
+            sendNativeUci("setoption name UCI_LimitStrength value " + (s < 20 ? "true" : "false"));
+            sendNativeUci("setoption name Skill Level value " + s);
+        }
+    }
+
+    public void setElo(int elo) {
+        int e = Math.max(1320, Math.min(3190, elo));
+        if (nativeReady) {
+            sendNativeUci("setoption name UCI_LimitStrength value " + (e < 3190 ? "true" : "false"));
+            sendNativeUci("setoption name UCI_Elo value " + e);
+        }
+    }
+
     public void setMultiPv(int multiPv) {
         this.multiPv = Math.max(1, Math.min(3, multiPv));
         if (nativeReady) {
@@ -108,6 +124,77 @@ public class StockfishEngine {
         } else if (wasmReady && webView != null) {
             mainHandler.post(() -> webView.evaluateJavascript("window.sfCommand('setoption name MultiPV value " + this.multiPv + "')", null));
         }
+    }
+
+    public boolean isNativeReady() {
+        return nativeReady;
+    }
+
+    private final Object syncLock = new Object();
+    private volatile boolean syncMode = false;
+    private volatile boolean syncDone = false;
+    private volatile AnalysisLine syncBestLine = null;
+    private volatile String syncBestMove = "";
+
+    public AnalysisLine evaluatePositionSync(String fen, int evalDepth, int movetimeMs) {
+        if (!isValidFen(fen)) return null;
+        String[] parts = fen.trim().split("\\s+");
+        String turn = parts.length > 1 ? parts[1] : "w";
+
+        if (nativeReady) {
+            synchronized (syncLock) {
+                syncBestLine = null;
+                syncBestMove = "";
+                syncDone = false;
+                syncMode = true;
+                currentTurn = turn;
+                sendNativeUci("stop");
+                sendNativeUci("setoption name MultiPV value 1");
+                sendNativeUci("position fen " + fen);
+                sendNativeUci("go depth " + Math.max(4, Math.min(20, evalDepth)) + " movetime " + Math.max(100, movetimeMs));
+                long deadline = System.currentTimeMillis() + movetimeMs + 1500L;
+                while (!syncDone) {
+                    long rem = deadline - System.currentTimeMillis();
+                    if (rem <= 0) break;
+                    try { syncLock.wait(rem); } catch (InterruptedException e) { break; }
+                }
+                syncMode = false;
+                sendNativeUci("setoption name MultiPV value " + this.multiPv);
+                if (syncBestLine != null) return syncBestLine;
+                if (syncBestMove != null && !syncBestMove.isEmpty()) {
+                    AnalysisLine fallback = new AnalysisLine();
+                    fallback.depth = evalDepth;
+                    fallback.multipv = 1;
+                    fallback.bestMoveUci = syncBestMove;
+                    fallback.scoreCp = 0;
+                    return fallback;
+                }
+            }
+        }
+        // Fallback: Java alpha-beta evaluation
+        ChessGame g = new ChessGame();
+        if (!g.loadFen(fen)) return null;
+        List<ChessGame.Move> moves = g.getLegalMoves();
+        if (moves.isEmpty()) return null;
+        boolean wTurn = g.isWhiteTurn();
+        ChessGame.Move bestM = moves.get(0);
+        int bestS = wTurn ? -999999 : 999999;
+        for (ChessGame.Move m : moves) {
+            g.makeMove(m);
+            int s = alphaBeta(g, 2, -999999, 999999, g.isWhiteTurn());
+            g.undo();
+            if ((wTurn && s > bestS) || (!wTurn && s < bestS)) {
+                bestS = s;
+                bestM = m;
+            }
+        }
+        AnalysisLine line = new AnalysisLine();
+        line.depth = 3;
+        line.multipv = 1;
+        line.scoreCp = bestS;
+        line.bestMoveUci = bestM.toUci();
+        line.pv = bestM.toUci();
+        return line;
     }
 
     public void start() {
@@ -259,6 +346,14 @@ public class StockfishEngine {
         if (line.startsWith("bestmove ")) {
             String[] p = line.split("\\s+");
             String bm = p.length > 1 ? p[1] : "";
+            if (syncMode) {
+                synchronized (syncLock) {
+                    syncBestMove = bm;
+                    syncDone = true;
+                    syncLock.notifyAll();
+                }
+                return;
+            }
             mainHandler.post(() -> {
                 if (listener != null) listener.onBestMove(bm);
             });
@@ -295,6 +390,10 @@ public class StockfishEngine {
         }
 
         if (info.pv != null && !info.pv.isEmpty()) {
+            if (syncMode) {
+                if (info.multipv == 1) syncBestLine = info;
+                return;
+            }
             mainHandler.post(() -> {
                 if (listener != null) listener.onAnalysisUpdate(info);
             });

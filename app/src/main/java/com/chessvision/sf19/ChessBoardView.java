@@ -10,18 +10,49 @@ import android.graphics.Typeface;
 import android.view.MotionEvent;
 import android.view.View;
 
+import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 
 /**
- * Material 3 Expressive 8x8 interactive chessboard with coordinates,
- * legal-move indicators, last-move/check highlights, best-move arrow,
- * and Board Editor support.
+ * Material 3 Expressive 8x8 chessboard supporting:
+ * - Tap-to-move & Drag-and-drop piece movement
+ * - 5 board themes & 3 piece styles
+ * - Multiple candidate PV arrows (1st=emerald, 2nd=blue, 3rd=amber)
+ * - Custom user square highlights & multi-color annotation arrows
+ * - Threat indicators on attacked pieces
+ * - Board Editor mode
  */
 public class ChessBoardView extends View {
 
     public static final int THEME_WOOD = 0;
     public static final int THEME_GREEN = 1;
     public static final int THEME_INDIGO = 2;
+    public static final int THEME_OBSIDIAN = 3;
+    public static final int THEME_CORAL = 4;
+
+    public static final int PIECE_CLASSIC = 0;
+    public static final int PIECE_NEO = 1;
+    public static final int PIECE_OUTLINE = 2;
+
+    public static final int ANNO_GREEN = Color.argb(215, 109, 213, 140);
+    public static final int ANNO_RED = Color.argb(215, 239, 83, 80);
+    public static final int ANNO_BLUE = Color.argb(215, 100, 181, 246);
+    public static final int ANNO_YELLOW = Color.argb(215, 255, 213, 79);
+
+    public static class UserArrow {
+        public final int fr, fc, tr, tc, color;
+        public UserArrow(int fr, int fc, int tr, int tc, int color) {
+            this.fr = fr; this.fc = fc; this.tr = tr; this.tc = tc; this.color = color;
+        }
+    }
+
+    public static class UserSquare {
+        public final int r, c, color;
+        public UserSquare(int r, int c, int color) {
+            this.r = r; this.c = c; this.color = color;
+        }
+    }
 
     public interface OnBoardActionListener {
         void onMovePlayed(ChessGame.Move move);
@@ -34,12 +65,27 @@ public class ChessBoardView extends View {
     private boolean flipped = false;
     private boolean showCoords = true;
     private boolean showArrow = true;
+    private boolean showThreats = false;
     private boolean editorMode = false;
+    private boolean annotationMode = false;
+    private int annotationColor = ANNO_GREEN;
     private int theme = THEME_WOOD;
+    private int pieceStyle = PIECE_CLASSIC;
 
     private int selRow = -1, selCol = -1;
     private List<ChessGame.Move> selMoves = null;
-    private String bestMoveUci = "";
+    private final List<String> candidateUcis = new ArrayList<>();
+    private final List<UserArrow> userArrows = new ArrayList<>();
+    private final List<UserSquare> userSquares = new ArrayList<>();
+
+    // Drag-and-drop state
+    private boolean dragging = false;
+    private int dragStartRow = -1, dragStartCol = -1;
+    private float dragDownX, dragDownY, dragCurX, dragCurY;
+    private char dragPiece = '.';
+
+    // Annotation drag state
+    private int annoStartRow = -1, annoStartCol = -1;
 
     private final Paint squarePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint highlightPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -48,6 +94,7 @@ public class ChessBoardView extends View {
     private final Paint pieceStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint threatPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint arrowOutlinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint arrowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint arrowHeadPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -64,16 +111,16 @@ public class ChessBoardView extends View {
         this.pieceStrokePaint.setStrokeJoin(Paint.Join.ROUND);
 
         this.ringPaint.setStyle(Paint.Style.STROKE);
+        this.threatPaint.setStyle(Paint.Style.STROKE);
+        this.threatPaint.setColor(Color.argb(200, 239, 83, 80));
+
         this.arrowOutlinePaint.setStyle(Paint.Style.STROKE);
         this.arrowOutlinePaint.setStrokeCap(Paint.Cap.ROUND);
-        this.arrowOutlinePaint.setColor(Color.argb(165, 14, 17, 23));
+        this.arrowOutlinePaint.setColor(Color.argb(150, 14, 17, 23));
 
         this.arrowPaint.setStyle(Paint.Style.STROKE);
         this.arrowPaint.setStrokeCap(Paint.Cap.ROUND);
-        this.arrowPaint.setColor(Color.argb(225, 109, 213, 140));
-
         this.arrowHeadPaint.setStyle(Paint.Style.FILL);
-        this.arrowHeadPaint.setColor(Color.argb(235, 109, 213, 140));
     }
 
     public void setGame(ChessGame game) {
@@ -91,53 +138,73 @@ public class ChessBoardView extends View {
         invalidate();
     }
 
-    public boolean isFlipped() {
-        return flipped;
-    }
+    public boolean isFlipped() { return flipped; }
 
-    public void setTheme(int theme) {
-        this.theme = theme;
-        invalidate();
-    }
+    public void setTheme(int theme) { this.theme = theme; invalidate(); }
+    public int getTheme() { return theme; }
 
-    public int getTheme() {
-        return theme;
-    }
+    public void setPieceStyle(int style) { this.pieceStyle = style; invalidate(); }
+    public int getPieceStyle() { return pieceStyle; }
 
-    public void setShowCoords(boolean show) {
-        this.showCoords = show;
-        invalidate();
-    }
-
-    public void setShowArrow(boolean show) {
-        this.showArrow = show;
-        invalidate();
-    }
+    public void setShowCoords(boolean show) { this.showCoords = show; invalidate(); }
+    public void setShowArrow(boolean show) { this.showArrow = show; invalidate(); }
+    public void setShowThreats(boolean show) { this.showThreats = show; invalidate(); }
 
     public void setEditorMode(boolean editor) {
         this.editorMode = editor;
+        if (editor) this.annotationMode = false;
         clearSelection();
         invalidate();
     }
 
+    public void setAnnotationMode(boolean enabled) {
+        this.annotationMode = enabled;
+        if (enabled) clearSelection();
+        invalidate();
+    }
+
+    public boolean isAnnotationMode() { return annotationMode; }
+
+    public void setAnnotationColor(int color) { this.annotationColor = color; }
+
+    public void clearAnnotations() {
+        this.userArrows.clear();
+        this.userSquares.clear();
+        invalidate();
+    }
+
     public void setBestMoveUci(String uci) {
-        String next = uci == null ? "" : uci;
-        if (!next.equals(this.bestMoveUci)) {
-            this.bestMoveUci = next;
-            invalidate();
+        this.candidateUcis.clear();
+        if (uci != null && uci.length() >= 4) this.candidateUcis.add(uci);
+        invalidate();
+    }
+
+    public void setCandidateMoves(List<String> ucis) {
+        this.candidateUcis.clear();
+        if (ucis != null) {
+            for (String u : ucis) {
+                if (u != null && u.length() >= 4) this.candidateUcis.add(u);
+            }
         }
+        invalidate();
     }
 
     public void clearSelection() {
         selRow = -1;
         selCol = -1;
         selMoves = null;
+        dragging = false;
+        dragPiece = '.';
     }
 
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         int w = MeasureSpec.getSize(widthMeasureSpec);
-        setMeasuredDimension(w, w);
+        int h = MeasureSpec.getSize(heightMeasureSpec);
+        int hm = MeasureSpec.getMode(heightMeasureSpec);
+        int size = (hm == MeasureSpec.EXACTLY || hm == MeasureSpec.AT_MOST) && h > 0
+                ? Math.min(w, h) : w;
+        setMeasuredDimension(size, size);
     }
 
     @Override
@@ -155,22 +222,35 @@ public class ChessBoardView extends View {
         canvas.clipPath(clipPath);
 
         int lightColor, darkColor;
-        if (theme == THEME_GREEN) {
-            lightColor = Color.parseColor("#EEEED2");
-            darkColor = Color.parseColor("#769656");
-        } else if (theme == THEME_INDIGO) {
-            lightColor = Color.parseColor("#DCE3EE");
-            darkColor = Color.parseColor("#5C7194");
-        } else {
-            lightColor = Color.parseColor("#DFC09F");
-            darkColor = Color.parseColor("#9C6B49");
+        switch (theme) {
+            case THEME_GREEN:
+                lightColor = Color.parseColor("#EEEED2");
+                darkColor = Color.parseColor("#769656");
+                break;
+            case THEME_INDIGO:
+                lightColor = Color.parseColor("#DCE3EE");
+                darkColor = Color.parseColor("#5C7194");
+                break;
+            case THEME_OBSIDIAN:
+                lightColor = Color.parseColor("#474E5D");
+                darkColor = Color.parseColor("#262B36");
+                break;
+            case THEME_CORAL:
+                lightColor = Color.parseColor("#F1E2D8");
+                darkColor = Color.parseColor("#B56C6C");
+                break;
+            default:
+                lightColor = Color.parseColor("#DFC09F");
+                darkColor = Color.parseColor("#9C6B49");
+                break;
         }
 
         ChessGame.Move lastMove = game != null ? game.getLastMove() : null;
         boolean inCheck = game != null && game.isKingInCheck(game.isWhiteTurn());
         char checkKing = game != null ? (game.isWhiteTurn() ? 'K' : 'k') : '\0';
+        boolean[][] attacked = (showThreats && game != null) ? game.getAttackedSquares(!game.isWhiteTurn()) : null;
 
-        // 1. Draw 64 squares + highlights
+        // 1. Squares + highlights + user square annotations
         for (int vr = 0; vr < 8; vr++) {
             for (int vc = 0; vc < 8; vc++) {
                 int r = flipped ? 7 - vr : vr;
@@ -188,14 +268,27 @@ public class ChessBoardView extends View {
                     canvas.drawRect(x, y, x + sq, y + sq, highlightPaint);
                 }
 
+                for (UserSquare us : userSquares) {
+                    if (us.r == r && us.c == c) {
+                        highlightPaint.setColor(Color.argb(120, Color.red(us.color), Color.green(us.color), Color.blue(us.color)));
+                        canvas.drawRect(x, y, x + sq, y + sq, highlightPaint);
+                    }
+                }
+
                 if (r == selRow && c == selCol) {
-                    highlightPaint.setColor(Color.argb(125, 168, 199, 250));
+                    highlightPaint.setColor(Color.argb(130, 168, 199, 250));
                     canvas.drawRect(x, y, x + sq, y + sq, highlightPaint);
                 }
 
                 if (game != null && inCheck && game.getPiece(r, c) == checkKing) {
-                    highlightPaint.setColor(Color.argb(135, 239, 83, 80));
+                    highlightPaint.setColor(Color.argb(145, 239, 83, 80));
                     canvas.drawRect(x, y, x + sq, y + sq, highlightPaint);
+                }
+
+                if (attacked != null && attacked[r][c] && game.getPiece(r, c) != '.'
+                        && ChessGame.isPieceOfColor(game.getPiece(r, c), game.isWhiteTurn())) {
+                    threatPaint.setStrokeWidth(Math.max(3f, sq * 0.06f));
+                    canvas.drawCircle(x + sq * 0.5f, y + sq * 0.5f, sq * 0.44f, threatPaint);
                 }
 
                 if (showCoords) {
@@ -213,11 +306,12 @@ public class ChessBoardView extends View {
             }
         }
 
-        // 2. Draw pieces
+        // 2. Pieces (skipping dragged source square)
         if (game != null) {
-            pieceFillPaint.setTextSize(sq * 0.78f);
-            pieceStrokePaint.setTextSize(sq * 0.78f);
-            pieceStrokePaint.setStrokeWidth(Math.max(2f, sq * 0.045f));
+            float textSize = pieceStyle == PIECE_NEO ? sq * 0.82f : sq * 0.76f;
+            pieceFillPaint.setTextSize(textSize);
+            pieceStrokePaint.setTextSize(textSize);
+            pieceStrokePaint.setStrokeWidth(Math.max(2f, sq * (pieceStyle == PIECE_OUTLINE ? 0.06f : 0.045f)));
             Paint.FontMetrics fm = pieceFillPaint.getFontMetrics();
             float yOff = -(fm.ascent + fm.descent) / 2f;
 
@@ -225,29 +319,18 @@ public class ChessBoardView extends View {
                 for (int vc = 0; vc < 8; vc++) {
                     int r = flipped ? 7 - vr : vr;
                     int c = flipped ? 7 - vc : vc;
+                    if (dragging && r == dragStartRow && c == dragStartCol) continue;
                     char p = game.getPiece(r, c);
                     if (p == '.') continue;
-                    String glyph = pieceGlyph(p);
-                    float cx = vc * sq + sq * 0.5f;
-                    float cy = vr * sq + sq * 0.5f + yOff;
-                    boolean isWhite = Character.isUpperCase(p);
-                    if (isWhite) {
-                        pieceStrokePaint.setColor(Color.parseColor("#1B202C"));
-                        pieceFillPaint.setColor(Color.parseColor("#FFFFFF"));
-                    } else {
-                        pieceStrokePaint.setColor(Color.parseColor("#E6EAF2"));
-                        pieceFillPaint.setColor(Color.parseColor("#171B24"));
-                    }
-                    canvas.drawText(glyph, cx, cy, pieceStrokePaint);
-                    canvas.drawText(glyph, cx, cy, pieceFillPaint);
+                    drawPieceAt(canvas, p, vc * sq + sq * 0.5f, vr * sq + sq * 0.5f + yOff);
                 }
             }
         }
 
         // 3. Legal move indicators
-        if (!editorMode && selMoves != null && game != null) {
-            dotPaint.setColor(Color.argb(115, 20, 26, 38));
-            ringPaint.setColor(Color.argb(140, 20, 26, 38));
+        if (!editorMode && !annotationMode && selMoves != null && game != null) {
+            dotPaint.setColor(Color.argb(120, 20, 26, 38));
+            ringPaint.setColor(Color.argb(145, 20, 26, 38));
             ringPaint.setStrokeWidth(Math.max(3f, sq * 0.08f));
             for (ChessGame.Move m : selMoves) {
                 int vr = flipped ? 7 - m.toRow : m.toRow;
@@ -262,25 +345,69 @@ public class ChessBoardView extends View {
             }
         }
 
-        // 4. Best move arrow
-        if (!editorMode && showArrow && bestMoveUci.length() >= 4) {
-            int[] from = ChessGame.parseSq(bestMoveUci.substring(0, 2));
-            int[] to = ChessGame.parseSq(bestMoveUci.substring(2, 4));
-            if (from != null && to != null) {
-                int fvr = flipped ? 7 - from[0] : from[0];
-                int fvc = flipped ? 7 - from[1] : from[1];
-                int tvr = flipped ? 7 - to[0] : to[0];
-                int tvc = flipped ? 7 - to[1] : to[1];
-                drawArrow(canvas,
-                        fvc * sq + sq * 0.5f, fvr * sq + sq * 0.5f,
-                        tvc * sq + sq * 0.5f, tvr * sq + sq * 0.5f, sq);
+        // 4. Candidate PV arrows (drawn back-to-front so best move is on top)
+        if (!editorMode && showArrow && !candidateUcis.isEmpty()) {
+            int[] pvColors = {
+                    Color.argb(225, 109, 213, 140),
+                    Color.argb(165, 100, 181, 246),
+                    Color.argb(150, 255, 213, 128)
+            };
+            for (int i = Math.min(2, candidateUcis.size() - 1); i >= 0; i--) {
+                String uci = candidateUcis.get(i);
+                int[] from = ChessGame.parseSq(uci.substring(0, 2));
+                int[] to = ChessGame.parseSq(uci.substring(2, 4));
+                if (from != null && to != null) {
+                    float scale = (i == 0) ? 1.0f : 0.72f;
+                    drawArrow(canvas, from[0], from[1], to[0], to[1], sq, pvColors[i], scale);
+                }
             }
+        }
+
+        // 5. User annotation arrows
+        for (UserArrow ua : userArrows) {
+            drawArrow(canvas, ua.fr, ua.fc, ua.tr, ua.tc, sq, ua.color, 0.92f);
+        }
+
+        // 6. Dragged piece floating under finger
+        if (dragging && dragPiece != '.') {
+            float dragSize = sq * 0.92f;
+            pieceFillPaint.setTextSize(dragSize);
+            pieceStrokePaint.setTextSize(dragSize);
+            Paint.FontMetrics fm = pieceFillPaint.getFontMetrics();
+            float yOff = -(fm.ascent + fm.descent) / 2f;
+            drawPieceAt(canvas, dragPiece, dragCurX, dragCurY + yOff);
         }
 
         canvas.restore();
     }
 
-    private void drawArrow(Canvas canvas, float x1, float y1, float x2, float y2, float sq) {
+    private void drawPieceAt(Canvas canvas, char p, float cx, float cy) {
+        String glyph = pieceGlyph(p, pieceStyle == PIECE_OUTLINE);
+        boolean isWhite = Character.isUpperCase(p);
+        if (pieceStyle == PIECE_OUTLINE) {
+            pieceStrokePaint.setColor(isWhite ? Color.parseColor("#FFFFFF") : Color.parseColor("#161A24"));
+            pieceFillPaint.setColor(isWhite ? Color.parseColor("#FFF8E8") : Color.parseColor("#1E2433"));
+        } else if (isWhite) {
+            pieceStrokePaint.setColor(Color.parseColor("#1B202C"));
+            pieceFillPaint.setColor(Color.parseColor("#FFFFFF"));
+        } else {
+            pieceStrokePaint.setColor(Color.parseColor("#E6EAF2"));
+            pieceFillPaint.setColor(Color.parseColor("#171B24"));
+        }
+        canvas.drawText(glyph, cx, cy, pieceStrokePaint);
+        canvas.drawText(glyph, cx, cy, pieceFillPaint);
+    }
+
+    private void drawArrow(Canvas canvas, int fr, int fc, int tr, int tc, float sq, int color, float widthScale) {
+        int fvr = flipped ? 7 - fr : fr;
+        int fvc = flipped ? 7 - fc : fc;
+        int tvr = flipped ? 7 - tr : tr;
+        int tvc = flipped ? 7 - tc : tc;
+        float x1 = fvc * sq + sq * 0.5f;
+        float y1 = fvr * sq + sq * 0.5f;
+        float x2 = tvc * sq + sq * 0.5f;
+        float y2 = tvr * sq + sq * 0.5f;
+
         float dx = x2 - x1;
         float dy = y2 - y1;
         float dist = (float) Math.hypot(dx, dy);
@@ -290,14 +417,17 @@ public class ChessBoardView extends View {
         float px = -uy;
         float py = ux;
 
-        float strokeW = Math.max(6f, sq * 0.15f);
-        float headLen = Math.max(16f, sq * 0.36f);
-        float headHalfW = Math.max(12f, sq * 0.26f);
+        float strokeW = Math.max(5f, sq * 0.14f * widthScale);
+        float headLen = Math.max(14f, sq * 0.34f * widthScale);
+        float headHalfW = Math.max(10f, sq * 0.25f * widthScale);
         float baseX = x2 - ux * headLen;
         float baseY = y2 - uy * headLen;
 
-        arrowOutlinePaint.setStrokeWidth(strokeW + 4f);
+        arrowOutlinePaint.setStrokeWidth(strokeW + 3.5f);
         arrowPaint.setStrokeWidth(strokeW);
+        arrowPaint.setColor(color);
+        arrowHeadPaint.setColor(color);
+
         canvas.drawLine(x1, y1, baseX, baseY, arrowOutlinePaint);
         canvas.drawLine(x1, y1, baseX, baseY, arrowPaint);
 
@@ -309,7 +439,17 @@ public class ChessBoardView extends View {
         canvas.drawPath(arrowHeadPath, arrowHeadPaint);
     }
 
-    private static String pieceGlyph(char p) {
+    private static String pieceGlyph(char p, boolean outlineStyle) {
+        if (outlineStyle && Character.isUpperCase(p)) {
+            switch (p) {
+                case 'K': return "♔";
+                case 'Q': return "♕";
+                case 'R': return "♖";
+                case 'B': return "♗";
+                case 'N': return "♘";
+                case 'P': return "♙";
+            }
+        }
         switch (Character.toUpperCase(p)) {
             case 'K': return "♚";
             case 'Q': return "♛";
@@ -323,64 +463,144 @@ public class ChessBoardView extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
-        if (event.getAction() != MotionEvent.ACTION_DOWN || game == null) {
-            return true;
-        }
+        if (game == null) return true;
         float size = Math.min(getWidth(), getHeight());
         if (size <= 0) return true;
         float sq = size / 8f;
+
         int vc = Math.max(0, Math.min(7, (int) (event.getX() / sq)));
         int vr = Math.max(0, Math.min(7, (int) (event.getY() / sq)));
         int r = flipped ? 7 - vr : vr;
         int c = flipped ? 7 - vc : vc;
 
         if (editorMode) {
-            if (listener != null) listener.onEditorSquareTapped(r, c);
+            if (event.getAction() == MotionEvent.ACTION_DOWN && listener != null) {
+                listener.onEditorSquareTapped(r, c);
+            }
             return true;
         }
 
-        if (selRow >= 0 && selMoves != null) {
-            ChessGame.Move match = null;
-            boolean needsPromo = false;
-            for (ChessGame.Move m : selMoves) {
-                if (m.toRow == r && m.toCol == c) {
-                    if (m.promotion != '\0') {
-                        needsPromo = true;
-                        break;
-                    }
-                    match = m;
-                    break;
+        if (annotationMode) {
+            if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                annoStartRow = r;
+                annoStartCol = c;
+            } else if (event.getAction() == MotionEvent.ACTION_UP && annoStartRow >= 0) {
+                if (annoStartRow == r && annoStartCol == c) {
+                    toggleUserSquare(r, c, annotationColor);
+                } else {
+                    toggleUserArrow(annoStartRow, annoStartCol, r, c, annotationColor);
                 }
+                annoStartRow = -1;
+                annoStartCol = -1;
             }
-            if (needsPromo && listener != null) {
-                int fr = selRow, fc = selCol;
-                clearSelection();
-                invalidate();
-                listener.onPromotionNeeded(fr, fc, r, c);
-                return true;
-            }
-            if (match != null) {
-                clearSelection();
-                if (listener != null) listener.onMovePlayed(match);
-                invalidate();
-                return true;
-            }
+            return true;
         }
 
-        char piece = game.getPiece(r, c);
-        if (piece != '.' && Character.isUpperCase(piece) == game.isWhiteTurn()) {
-            if (r == selRow && c == selCol) {
-                clearSelection();
-            } else {
-                selRow = r;
-                selCol = c;
-                selMoves = game.getLegalMovesForSquare(r, c);
+        switch (event.getAction()) {
+            case MotionEvent.ACTION_DOWN:
+                dragDownX = event.getX();
+                dragDownY = event.getY();
+                dragCurX = dragDownX;
+                dragCurY = dragDownY;
+                char piece = game.getPiece(r, c);
+                if (piece != '.' && Character.isUpperCase(piece) == game.isWhiteTurn()) {
+                    dragStartRow = r;
+                    dragStartCol = c;
+                    dragPiece = piece;
+                    selRow = r;
+                    selCol = c;
+                    selMoves = game.getLegalMovesForSquare(r, c);
+                    invalidate();
+                } else if (selRow >= 0 && selMoves != null) {
+                    tryPlayTargetSquare(r, c);
+                }
+                return true;
+
+            case MotionEvent.ACTION_MOVE:
+                if (dragPiece != '.') {
+                    float dist = (float) Math.hypot(event.getX() - dragDownX, event.getY() - dragDownY);
+                    if (dist > sq * 0.18f) {
+                        dragging = true;
+                    }
+                    if (dragging) {
+                        dragCurX = event.getX();
+                        dragCurY = event.getY();
+                        invalidate();
+                    }
+                }
+                return true;
+
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                if (dragging) {
+                    dragging = false;
+                    dragPiece = '.';
+                    if (r != dragStartRow || c != dragStartCol) {
+                        tryPlayTargetSquare(r, c);
+                    }
+                    invalidate();
+                } else {
+                    dragPiece = '.';
+                }
+                return true;
+        }
+        return true;
+    }
+
+    private void tryPlayTargetSquare(int r, int c) {
+        if (selRow < 0 || selMoves == null) return;
+        ChessGame.Move match = null;
+        boolean needsPromo = false;
+        for (ChessGame.Move m : selMoves) {
+            if (m.toRow == r && m.toCol == c) {
+                if (m.promotion != '\0') {
+                    needsPromo = true;
+                    break;
+                }
+                match = m;
+                break;
             }
+        }
+        if (needsPromo && listener != null) {
+            int fr = selRow, fc = selCol;
+            clearSelection();
             invalidate();
-        } else if (selRow >= 0) {
+            listener.onPromotionNeeded(fr, fc, r, c);
+        } else if (match != null) {
+            clearSelection();
+            if (listener != null) listener.onMovePlayed(match);
+            invalidate();
+        } else {
             clearSelection();
             invalidate();
         }
-        return true;
+    }
+
+    private void toggleUserSquare(int r, int c, int color) {
+        Iterator<UserSquare> it = userSquares.iterator();
+        while (it.hasNext()) {
+            UserSquare u = it.next();
+            if (u.r == r && u.c == c) {
+                it.remove();
+                invalidate();
+                return;
+            }
+        }
+        userSquares.add(new UserSquare(r, c, color));
+        invalidate();
+    }
+
+    private void toggleUserArrow(int fr, int fc, int tr, int tc, int color) {
+        Iterator<UserArrow> it = userArrows.iterator();
+        while (it.hasNext()) {
+            UserArrow u = it.next();
+            if (u.fr == fr && u.fc == fc && u.tr == tr && u.tc == tc) {
+                it.remove();
+                invalidate();
+                return;
+            }
+        }
+        userArrows.add(new UserArrow(fr, fc, tr, tc, color));
+        invalidate();
     }
 }
