@@ -2,6 +2,7 @@ package com.chessvision.sf19;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.res.AssetFileDescriptor;
 import android.media.AudioAttributes;
 import android.media.MediaPlayer;
 import android.net.Uri;
@@ -11,6 +12,7 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
@@ -95,21 +97,41 @@ public class BackgroundMusicManager {
         resume();
     }
 
+    /**
+     * Copies and registers a user-selected audio file into app-private storage.
+     * Safe to run on a background thread; callers must call {@link #selectTrack(String)}
+     * on the main/UI thread to begin playback with a Looper for MediaPlayer callbacks.
+     */
     public MusicTrack importTrack(String displayName, InputStream in) throws Exception {
+        if (in == null) {
+            throw new IOException("Could not open selected audio file");
+        }
         File dir = new File(context.getFilesDir(), "music");
-        if (!dir.exists()) dir.mkdirs();
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw new IOException("Could not create music storage directory");
+        }
+        long now = System.currentTimeMillis();
         String safe = (displayName == null || displayName.trim().isEmpty())
                 ? "custom_music.mp3"
                 : displayName.replaceAll("[^a-zA-Z0-9._ -]", "_");
-        File out = new File(dir, System.currentTimeMillis() + "_" + safe);
+        File out = new File(dir, now + "_" + safe);
+        long totalBytes = 0;
         try (FileOutputStream fos = new FileOutputStream(out)) {
             byte[] buf = new byte[16384];
             int r;
-            while ((r = in.read(buf)) != -1) fos.write(buf, 0, r);
+            while ((r = in.read(buf)) != -1) {
+                fos.write(buf, 0, r);
+                totalBytes += r;
+            }
+        }
+        if (totalBytes <= 0) {
+            //noinspection ResultOfMethodCallIgnored
+            out.delete();
+            throw new IOException("Selected audio file is empty");
         }
 
         MusicTrack t = new MusicTrack();
-        t.id = "custom_" + System.currentTimeMillis();
+        t.id = "custom_" + now;
         t.name = displayName != null && !displayName.trim().isEmpty() ? displayName.trim() : "Imported Music";
         t.filePath = out.getAbsolutePath();
         t.isDefault = false;
@@ -124,7 +146,6 @@ public class BackgroundMusicManager {
             prefs.edit().putString(KEY_TRACKS, arr.toString()).apply();
         } catch (Exception ignored) {}
 
-        selectTrack(t.id);
         return t;
     }
 
@@ -157,8 +178,6 @@ public class BackgroundMusicManager {
         }
 
         release();
-        Uri sourceUri = resolveTrackUri(activeId);
-        if (sourceUri == null) return;
 
         try {
             playingId = activeId;
@@ -167,7 +186,12 @@ public class BackgroundMusicManager {
                     .setUsage(AudioAttributes.USAGE_GAME)
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build());
-            player.setDataSource(context, sourceUri);
+
+            if (!setTrackDataSource(player, activeId)) {
+                release();
+                return;
+            }
+
             player.setLooping(true);
             player.setOnPreparedListener(mp -> {
                 prepared = true;
@@ -184,21 +208,32 @@ public class BackgroundMusicManager {
         }
     }
 
-    private Uri resolveTrackUri(String activeId) {
-        if (TRACK_DEFAULT.equals(activeId)) {
-            int resId = context.getResources().getIdentifier("bgm_theme", "raw", context.getPackageName());
-            if (resId == 0) return null;
-            return Uri.parse("android.resource://" + context.getPackageName() + "/" + resId);
-        }
-        for (MusicTrack t : getTracks()) {
-            if (t.id.equals(activeId) && t.filePath != null) {
-                File f = new File(t.filePath);
-                if (f.exists()) return Uri.fromFile(f);
+    private boolean setTrackDataSource(MediaPlayer mp, String activeId) throws IOException {
+        if (!TRACK_DEFAULT.equals(activeId)) {
+            for (MusicTrack t : getTracks()) {
+                if (t.id.equals(activeId) && t.filePath != null) {
+                    File f = new File(t.filePath);
+                    if (f.exists()) {
+                        mp.setDataSource(context, Uri.fromFile(f));
+                        return true;
+                    }
+                }
             }
         }
-        // Fallback to default bundled track if custom file missing
+
         int resId = context.getResources().getIdentifier("bgm_theme", "raw", context.getPackageName());
-        return resId != 0 ? Uri.parse("android.resource://" + context.getPackageName() + "/" + resId) : null;
+        if (resId == 0) return false;
+
+        try (AssetFileDescriptor afd = context.getResources().openRawResourceFd(resId)) {
+            if (afd != null) {
+                mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
+                return true;
+            }
+        } catch (Exception ignored) {
+            // Fall through to android.resource:// URI if raw resource descriptor is unavailable
+        }
+        mp.setDataSource(context, Uri.parse("android.resource://" + context.getPackageName() + "/" + resId));
+        return true;
     }
 
     public void pause() {

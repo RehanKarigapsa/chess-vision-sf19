@@ -86,8 +86,6 @@ public class MainActivity extends Activity {
     private static final String KEY_THREATS = "show_threats";
     private static final String KEY_SOUND = "sound_enabled";
     private static final String KEY_HAPTIC = "haptic_enabled";
-    private static final String KEY_BGM_ENABLED = "bgm_enabled";
-    private static final String KEY_BGM_VOL = "bgm_vol";
     private static final String KEY_ANIM_SPEED = "anim_speed_ms";
     private static final String KEY_ASSIST_HINTS = "assist_hints";
     private static final String KEY_ASSIST_FEEDBACK = "assist_feedback";
@@ -135,8 +133,6 @@ public class MainActivity extends Activity {
     private boolean showThreats = false;
     private boolean soundEnabled = true;
     private boolean hapticEnabled = true;
-    private boolean bgmEnabled = true;
-    private int bgmVolPct = 50;
     private int animSpeedMs = 140;
     private boolean assistHints = true;
     private boolean assistFeedback = true;
@@ -150,7 +146,7 @@ public class MainActivity extends Activity {
     private boolean retryActive = false;
     private char editorSelectedPiece = 'P';
     private String engineStatusText = "Starting Stockfish 19…";
-    private String versionName = "2.3.1";
+    private String versionName = "2.3.2";
 
     // UI Views
     private FrameLayout rootFrame;
@@ -290,8 +286,6 @@ public class MainActivity extends Activity {
         this.showThreats = prefs.getBoolean(KEY_THREATS, false);
         this.soundEnabled = prefs.getBoolean(KEY_SOUND, true);
         this.hapticEnabled = prefs.getBoolean(KEY_HAPTIC, true);
-        this.bgmEnabled = prefs.getBoolean(KEY_BGM_ENABLED, true);
-        this.bgmVolPct = prefs.getInt(KEY_BGM_VOL, 50);
         this.animSpeedMs = prefs.getInt(KEY_ANIM_SPEED, 140);
         this.assistHints = prefs.getBoolean(KEY_ASSIST_HINTS, true);
         this.assistFeedback = prefs.getBoolean(KEY_ASSIST_FEEDBACK, true);
@@ -1839,13 +1833,21 @@ public class MainActivity extends Activity {
             String displayName = getFileDisplayName(uri);
             bgExecutor.execute(() -> {
                 try (InputStream is = getContentResolver().openInputStream(uri)) {
+                    if (is == null) {
+                        throw new java.io.IOException("Could not open selected audio file");
+                    }
                     BackgroundMusicManager.MusicTrack added = bgmManager.importTrack(displayName, is);
                     uiHandler.post(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        bgmManager.selectTrack(added.id);
                         Toast.makeText(this, "Imported & playing: " + added.name, Toast.LENGTH_SHORT).show();
                         showMusicLibraryDialog();
                     });
                 } catch (Exception e) {
-                    uiHandler.post(() -> Toast.makeText(this, "Music import failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                    uiHandler.post(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        Toast.makeText(this, "Music import failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                    });
                 }
             });
         }
@@ -2761,7 +2763,11 @@ public class MainActivity extends Activity {
         header.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView importBtn = makeSmallPill("+ Import", M3Expressive.primary(), M3Expressive.onPrimary(), null);
-        header.addView(importBtn);
+        importBtn.setPadding(dp(14), dp(8), dp(14), dp(8));
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ilp.leftMargin = dp(10);
+        header.addView(importBtn, ilp);
         root.addView(header);
 
         ScrollView scroll = new ScrollView(this);
@@ -2773,7 +2779,9 @@ public class MainActivity extends Activity {
         // Volume row
         TextView volBtn = makeSmallPill("Volume: " + Math.round(bgmManager.getVolume() * 100) + "%",
                 M3Expressive.surfaceHigh(), M3Expressive.onSurface(), null);
-        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        volBtn.setPadding(dp(14), dp(8), dp(14), dp(8));
+        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         vlp.topMargin = dp(10);
         root.addView(volBtn, vlp);
 
@@ -2783,10 +2791,15 @@ public class MainActivity extends Activity {
                 .create();
 
         importBtn.setOnClickListener(v -> {
-            dlg.dismiss();
             Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
             pick.setType("audio/*");
-            startActivityForResult(Intent.createChooser(pick, "Import Music File"), REQ_IMPORT_MUSIC);
+            pick.addCategory(Intent.CATEGORY_OPENABLE);
+            try {
+                dlg.dismiss();
+                startActivityForResult(Intent.createChooser(pick, "Import Music File"), REQ_IMPORT_MUSIC);
+            } catch (Exception e) {
+                Toast.makeText(this, "No audio file picker available", Toast.LENGTH_SHORT).show();
+            }
         });
 
         Runnable[] renderRef = new Runnable[1];
@@ -2841,6 +2854,8 @@ public class MainActivity extends Activity {
         tvTitle.setTextColor(M3Expressive.onSurface());
         tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         tvTitle.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        tvTitle.setSingleLine(true);
+        tvTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         textCol.addView(tvTitle);
 
         TextView tvSub = new TextView(this);
@@ -2848,7 +2863,9 @@ public class MainActivity extends Activity {
         tvSub.setTextColor(M3Expressive.onSurfaceVariant());
         tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         textCol.addView(tvSub);
-        row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tlp.rightMargin = dp(10);
+        row.addView(textCol, tlp);
 
         // Right-side circle that lights up with a tick when selected
         TextView circle = new TextView(this);
