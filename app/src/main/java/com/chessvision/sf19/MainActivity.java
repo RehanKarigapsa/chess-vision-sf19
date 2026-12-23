@@ -69,6 +69,7 @@ public class MainActivity extends Activity {
     private static final int REQ_BACKUP_RESTORE = 1005;
     private static final int REQ_IMPORT_PGN_ARCHIVE = 1006;
     private static final int REQ_IMPORT_MUSIC = 1007;
+    private static final int REQ_ANALYZE_PGN_FILE = 1008;
     private static final int REQ_PERM_CAMERA = 2001;
 
     private static final String PREFS = "chess_vision_prefs";
@@ -146,7 +147,7 @@ public class MainActivity extends Activity {
     private boolean retryActive = false;
     private char editorSelectedPiece = 'P';
     private String engineStatusText = "Starting Stockfish 19…";
-    private String versionName = "2.3.2";
+    private String versionName = "2.3.3";
 
     // UI Views
     private FrameLayout rootFrame;
@@ -875,6 +876,10 @@ public class MainActivity extends Activity {
             setAppMode(MODE_ANALYSIS, 0);
             setDrawerOpen(false);
             triggerAnalysisIfActive();
+        }));
+        list.addView(makeDrawerItem(16, "📈", "Analyze Game", v -> {
+            setDrawerOpen(false);
+            analysisGame();
         }));
         list.addView(makeDrawerItem(1, "🤖", "Play vs Chess Bots", v -> {
             setDrawerOpen(false);
@@ -1850,7 +1855,370 @@ public class MainActivity extends Activity {
                     });
                 }
             });
+        } else if (requestCode == REQ_ANALYZE_PGN_FILE && data != null && data.getData() != null) {
+            try (InputStream is = getContentResolver().openInputStream(data.getData())) {
+                String pgn = readAllStream(is);
+                if (pgn != null && !pgn.trim().isEmpty() && loadPgnOrFen(pgn)) {
+                    runGameReport();
+                } else {
+                    Toast.makeText(this, "Could not parse selected PGN file", Toast.LENGTH_SHORT).show();
+                }
+            } catch (Exception e) {
+                Toast.makeText(this, "PGN file error: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            }
         }
+    }
+
+    // ==================== ANALYZE GAME (M3 EXPRESSIVE POP-UP) ====================
+
+    private void analysisGame() {
+        final int accentBlue = Color.parseColor("#4C8DF6");
+        final int accentBlueContainer = Color.parseColor("#1B2D4B");
+        final int onAccentBlue = Color.parseColor("#FFFFFF");
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(20), dp(18), dp(20), dp(16));
+        GradientDrawable cardBg = new GradientDrawable();
+        cardBg.setColor(M3Expressive.surfaceContainer());
+        cardBg.setCornerRadius(dp(28));
+        cardBg.setStroke(dp(1), M3Expressive.outlineVariant());
+        card.setBackground(cardBg);
+
+        // 1. Header: icon badge + title/subtitle + X close
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(0, 0, 0, dp(16));
+
+        TextView iconBadge = new TextView(this);
+        iconBadge.setText("📈");
+        iconBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        iconBadge.setGravity(Gravity.CENTER);
+        iconBadge.setBackground(M3Expressive.roundedSurface(this, accentBlueContainer, 14f));
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(44), dp(44));
+        iconLp.rightMargin = dp(12);
+        header.addView(iconBadge, iconLp);
+
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
+        TextView titleTv = new TextView(this);
+        titleTv.setText("Analyze Game");
+        titleTv.setTextColor(M3Expressive.onSurface());
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
+        titleTv.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        titleCol.addView(titleTv);
+
+        TextView subTv = new TextView(this);
+        subTv.setText("Import a game to review it move by move");
+        subTv.setTextColor(M3Expressive.onSurfaceVariant());
+        subTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        titleCol.addView(subTv);
+        header.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView closeBtn = new TextView(this);
+        closeBtn.setText("✕");
+        closeBtn.setTextColor(M3Expressive.onSurfaceVariant());
+        closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        closeBtn.setGravity(Gravity.CENTER);
+        closeBtn.setPadding(dp(8), dp(4), dp(4), dp(4));
+        header.addView(closeBtn);
+        card.addView(header);
+
+        // 2. Segmented Pill Toggle: PGN | Lichess Games
+        LinearLayout segWrap = new LinearLayout(this);
+        segWrap.setOrientation(LinearLayout.HORIZONTAL);
+        segWrap.setPadding(dp(4), dp(4), dp(4), dp(4));
+        segWrap.setBackground(M3Expressive.roundedSurface(this, M3Expressive.surfaceHigh(), 24f));
+        LinearLayout.LayoutParams segLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(46));
+        segLp.bottomMargin = dp(14);
+        segWrap.setLayoutParams(segLp);
+
+        TextView tabPgn = new TextView(this);
+        tabPgn.setText("PGN");
+        tabPgn.setGravity(Gravity.CENTER);
+        tabPgn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        tabPgn.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+
+        TextView tabLichess = new TextView(this);
+        tabLichess.setText("Lichess Games");
+        tabLichess.setGravity(Gravity.CENTER);
+        tabLichess.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        tabLichess.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+
+        segWrap.addView(tabPgn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        segWrap.addView(tabLichess, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        card.addView(segWrap);
+
+        // 3A. PGN Tab Container
+        LinearLayout pgnPanel = new LinearLayout(this);
+        pgnPanel.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout pgnBox = new LinearLayout(this);
+        pgnBox.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable boxBg = new GradientDrawable();
+        boxBg.setColor(M3Expressive.surfaceLow());
+        boxBg.setCornerRadius(dp(20));
+        boxBg.setStroke(dp(1), M3Expressive.outlineVariant());
+        pgnBox.setBackground(boxBg);
+
+        EditText pgnInput = new EditText(this);
+        pgnInput.setHint("Paste or type PGN moves here...");
+        pgnInput.setHintTextColor(M3Expressive.onSurfaceVariant());
+        pgnInput.setTextColor(M3Expressive.onSurface());
+        pgnInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        pgnInput.setBackgroundColor(Color.TRANSPARENT);
+        pgnInput.setGravity(Gravity.TOP | Gravity.START);
+        pgnInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        pgnInput.setMinLines(4);
+        pgnInput.setMaxLines(6);
+        pgnInput.setPadding(dp(14), dp(14), dp(14), dp(14));
+        pgnBox.addView(pgnInput, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        View d1 = new View(this);
+        d1.setBackgroundColor(M3Expressive.outlineVariant());
+        pgnBox.addView(d1, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+
+        LinearLayout pasteRow = buildAnalyzeOptionRow("📋", "Paste copied PGN", accentBlue);
+        pgnBox.addView(pasteRow);
+
+        View d2 = new View(this);
+        d2.setBackgroundColor(M3Expressive.outlineVariant());
+        pgnBox.addView(d2, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+
+        LinearLayout fileRow = buildAnalyzeOptionRow("📄", "Choose PGN File", accentBlue);
+        pgnBox.addView(fileRow);
+
+        LinearLayout.LayoutParams pgnBoxLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pgnBoxLp.bottomMargin = dp(14);
+        pgnPanel.addView(pgnBox, pgnBoxLp);
+
+        TextView loadPgnBtn = new TextView(this);
+        loadPgnBtn.setText("Load PGN");
+        loadPgnBtn.setTextColor(onAccentBlue);
+        loadPgnBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        loadPgnBtn.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        loadPgnBtn.setGravity(Gravity.CENTER);
+        loadPgnBtn.setBackground(M3Expressive.rippleSurface(this, accentBlue, Color.argb(60, 255, 255, 255), 26f));
+        LinearLayout.LayoutParams ctaLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(50));
+        ctaLp.bottomMargin = dp(10);
+        pgnPanel.addView(loadPgnBtn, ctaLp);
+
+        card.addView(pgnPanel);
+
+        // 3B. Lichess Games Tab Container
+        LinearLayout lichessPanel = new LinearLayout(this);
+        lichessPanel.setOrientation(LinearLayout.VERTICAL);
+        lichessPanel.setVisibility(View.GONE);
+
+        EditText lichessUserInp = new EditText(this);
+        lichessUserInp.setHint("Enter Lichess username...");
+        lichessUserInp.setHintTextColor(M3Expressive.onSurfaceVariant());
+        lichessUserInp.setTextColor(M3Expressive.onSurface());
+        lichessUserInp.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        lichessUserInp.setPadding(dp(14), dp(12), dp(14), dp(12));
+        GradientDrawable inpBg = new GradientDrawable();
+        inpBg.setColor(M3Expressive.surfaceLow());
+        inpBg.setCornerRadius(dp(16));
+        inpBg.setStroke(dp(1), M3Expressive.outlineVariant());
+        lichessUserInp.setBackground(inpBg);
+        List<String> savedLichess = ChessComClient.getSavedUsernames(this, false);
+        if (!savedLichess.isEmpty()) lichessUserInp.setText(savedLichess.get(0));
+        LinearLayout.LayoutParams luLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        luLp.bottomMargin = dp(12);
+        lichessPanel.addView(lichessUserInp, luLp);
+
+        TextView fetchLichessBtn = new TextView(this);
+        fetchLichessBtn.setText("Fetch Lichess Games");
+        fetchLichessBtn.setTextColor(onAccentBlue);
+        fetchLichessBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        fetchLichessBtn.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        fetchLichessBtn.setGravity(Gravity.CENTER);
+        fetchLichessBtn.setBackground(M3Expressive.rippleSurface(this, accentBlue, Color.argb(60, 255, 255, 255), 26f));
+        LinearLayout.LayoutParams flLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(50));
+        flLp.bottomMargin = dp(10);
+        lichessPanel.addView(fetchLichessBtn, flLp);
+        card.addView(lichessPanel);
+
+        // 4. Secondary Outlined Button: Load from recent games >
+        LinearLayout recentBtn = new LinearLayout(this);
+        recentBtn.setOrientation(LinearLayout.HORIZONTAL);
+        recentBtn.setGravity(Gravity.CENTER_VERTICAL);
+        recentBtn.setPadding(dp(14), dp(12), dp(14), dp(12));
+        GradientDrawable recBg = new GradientDrawable();
+        recBg.setColor(M3Expressive.surfaceLow());
+        recBg.setCornerRadius(dp(22));
+        recBg.setStroke(dp(1), M3Expressive.outlineVariant());
+        recentBtn.setBackground(recBg);
+
+        TextView recIcon = new TextView(this);
+        recIcon.setText("🕒");
+        recIcon.setTextColor(accentBlue);
+        recIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        recIcon.setPadding(0, 0, dp(10), 0);
+        recentBtn.addView(recIcon);
+
+        TextView recText = new TextView(this);
+        recText.setText("Load from recent games");
+        recText.setTextColor(M3Expressive.onSurface());
+        recText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        recText.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        recentBtn.addView(recText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView recChevron = new TextView(this);
+        recChevron.setText("›");
+        recChevron.setTextColor(M3Expressive.onSurfaceVariant());
+        recChevron.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        recentBtn.addView(recChevron);
+
+        LinearLayout.LayoutParams recLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        recLp.bottomMargin = dp(14);
+        card.addView(recentBtn, recLp);
+
+        // 5. Footer: Load game from Chess.com or Lichess app
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setGravity(Gravity.CENTER);
+        TextView f1 = new TextView(this);
+        f1.setText("Load game from ");
+        f1.setTextColor(M3Expressive.onSurfaceVariant());
+        f1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        TextView fChessCom = new TextView(this);
+        fChessCom.setText("Chess.com");
+        fChessCom.setTextColor(accentBlue);
+        fChessCom.setTypeface(Typeface.DEFAULT_BOLD);
+        fChessCom.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        TextView f2 = new TextView(this);
+        f2.setText(" or ");
+        f2.setTextColor(M3Expressive.onSurfaceVariant());
+        f2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        TextView fLichess = new TextView(this);
+        fLichess.setText("Lichess");
+        fLichess.setTextColor(accentBlue);
+        fLichess.setTypeface(Typeface.DEFAULT_BOLD);
+        fLichess.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        TextView f3 = new TextView(this);
+        f3.setText(" app");
+        f3.setTextColor(M3Expressive.onSurfaceVariant());
+        f3.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        footer.addView(f1);
+        footer.addView(fChessCom);
+        footer.addView(f2);
+        footer.addView(fLichess);
+        footer.addView(f3);
+        card.addView(footer);
+
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setView(card)
+                .create();
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        }
+
+        Runnable selectPgnTab = () -> {
+            pgnPanel.setVisibility(View.VISIBLE);
+            lichessPanel.setVisibility(View.GONE);
+            tabPgn.setBackground(M3Expressive.roundedSurface(this, accentBlue, 20f));
+            tabPgn.setTextColor(onAccentBlue);
+            tabLichess.setBackgroundColor(Color.TRANSPARENT);
+            tabLichess.setTextColor(M3Expressive.onSurfaceVariant());
+        };
+        Runnable selectLichessTab = () -> {
+            pgnPanel.setVisibility(View.GONE);
+            lichessPanel.setVisibility(View.VISIBLE);
+            tabLichess.setBackground(M3Expressive.roundedSurface(this, accentBlue, 20f));
+            tabLichess.setTextColor(onAccentBlue);
+            tabPgn.setBackgroundColor(Color.TRANSPARENT);
+            tabPgn.setTextColor(M3Expressive.onSurfaceVariant());
+        };
+        selectPgnTab.run();
+
+        tabPgn.setOnClickListener(v -> selectPgnTab.run());
+        tabLichess.setOnClickListener(v -> selectLichessTab.run());
+        closeBtn.setOnClickListener(v -> dlg.dismiss());
+
+        pasteRow.setOnClickListener(v -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount() > 0) {
+                CharSequence clip = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
+                if (clip != null && clip.length() > 0) {
+                    pgnInput.setText(clip.toString());
+                    Toast.makeText(this, "Pasted PGN from clipboard", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+            }
+            Toast.makeText(this, "Clipboard is empty", Toast.LENGTH_SHORT).show();
+        });
+
+        fileRow.setOnClickListener(v -> {
+            dlg.dismiss();
+            Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+            pick.setType("*/*");
+            startActivityForResult(Intent.createChooser(pick, "Choose PGN File"), REQ_ANALYZE_PGN_FILE);
+        });
+
+        loadPgnBtn.setOnClickListener(v -> {
+            String raw = pgnInput.getText().toString().trim();
+            if (raw.isEmpty()) {
+                Toast.makeText(this, "Paste or type PGN moves first", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (loadPgnOrFen(raw)) {
+                dlg.dismiss();
+                runGameReport();
+            }
+        });
+
+        fetchLichessBtn.setOnClickListener(v -> {
+            String user = lichessUserInp.getText().toString().trim();
+            if (user.isEmpty()) {
+                Toast.makeText(this, "Enter a Lichess username", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            ChessComClient.saveUsername(this, false, user);
+            dlg.dismiss();
+            fetchLichessUser(user);
+        });
+
+        recentBtn.setOnClickListener(v -> {
+            dlg.dismiss();
+            showArchiveDialog();
+        });
+
+        fChessCom.setOnClickListener(v -> {
+            dlg.dismiss();
+            promptSavedUsername(true, this::fetchChessComUser);
+        });
+        fLichess.setOnClickListener(v -> selectLichessTab.run());
+
+        dlg.show();
+    }
+
+    private LinearLayout buildAnalyzeOptionRow(String icon, String label, int iconColor) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(14), dp(12), dp(14), dp(12));
+        TextView ic = new TextView(this);
+        ic.setText(icon);
+        ic.setTextColor(iconColor);
+        ic.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        ic.setPadding(0, 0, dp(12), 0);
+        row.addView(ic);
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextColor(M3Expressive.onSurface());
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        tv.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        return row;
     }
 
     // ==================== LICHESS, CHESS.COM & PGN IMPORT ====================
