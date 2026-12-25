@@ -42,10 +42,12 @@ public final class M3Expressive {
     public static int onSurfaceVariant() { return 0xFF9F9C96; }
 
     public static int primary() { return 0xFF3692E7; }
+    public static int onPrimary() { return 0xFFFFFFFF; }
     public static int primaryContainer() { return 0xFF1B3A5C; }
     public static int onPrimaryContainer() { return 0xFFD6E9FF; }
 
     public static int secondary() { return 0xFF629924; }
+    public static int onSecondary() { return 0xFFFFFFFF; }
     public static int secondaryContainer() { return 0xFF263B14; }
     public static int onSecondaryContainer() { return 0xFFD5F0B0; }
 
