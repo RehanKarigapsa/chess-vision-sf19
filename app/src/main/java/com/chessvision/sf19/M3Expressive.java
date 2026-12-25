@@ -9,60 +9,49 @@ import android.graphics.drawable.RippleDrawable;
 import android.util.TypedValue;
 
 /**
- * Material 3 Expressive design tokens supporting Dark & Light themes,
- * tonal surfaces, and ripple helpers.
+ * Unified Lichess-inspired warm-dark palette for Chess Vision Revamp v3.0.0.
  */
 public final class M3Expressive {
+    public static boolean darkMode = true;
+
+    public static final int PRIMARY = 0xFF3692E7;
+    public static final int PRIMARY_CONTAINER = 0xFF1B3A5C;
+    public static final int SECONDARY = 0xFF629924;
+    public static final int SECONDARY_CONTAINER = 0xFF263B14;
+    public static final int SURFACE_CONTAINER = 0xFF201E1B;
+    public static final int SURFACE_CONTAINER_HIGH = 0xFF302E2C;
+    public static final int ON_SURFACE = 0xFFECEAE6;
+    public static final int ERROR = 0xFFEF5350;
+    public static final int ERROR_CONTAINER = 0xFF421C1C;
+
     private M3Expressive() {}
-
-    public static volatile boolean darkMode = true;
-
-    // Dark Defaults
-    public static final int SURFACE_BASE = Color.parseColor("#0E1117");
-    public static final int SURFACE_CONTAINER_LOW = Color.parseColor("#151923");
-    public static final int SURFACE_CONTAINER = Color.parseColor("#1C212E");
-    public static final int SURFACE_CONTAINER_HIGH = Color.parseColor("#252B3B");
-    public static final int SURFACE_CONTAINER_HIGHEST = Color.parseColor("#2E364A");
-
-    public static final int PRIMARY = Color.parseColor("#4C8DF6");
-    public static final int ON_PRIMARY = Color.parseColor("#FFFFFF");
-    public static final int PRIMARY_CONTAINER = Color.parseColor("#1B2D4B");
-    public static final int ON_PRIMARY_CONTAINER = Color.parseColor("#D3E3FD");
-
-    public static final int SECONDARY = Color.parseColor("#6DD58C");
-    public static final int ON_SECONDARY = Color.parseColor("#073819");
-    public static final int SECONDARY_CONTAINER = Color.parseColor("#154326");
-
-    public static final int TERTIARY = Color.parseColor("#FFD580");
-    public static final int ERROR = Color.parseColor("#F2B8B5");
-    public static final int ERROR_CONTAINER = Color.parseColor("#5C1B1B");
-
-    public static final int ON_SURFACE = Color.parseColor("#E6E9F0");
-    public static final int ON_SURFACE_VARIANT = Color.parseColor("#9DA7BC");
-    public static final int OUTLINE_VARIANT = Color.parseColor("#2F3647");
-
-    // Unified Dark Theme Accessors
-    public static int surfaceBase() { return SURFACE_BASE; }
-    public static int surfaceLow() { return SURFACE_CONTAINER_LOW; }
-    public static int surfaceContainer() { return SURFACE_CONTAINER; }
-    public static int surfaceHigh() { return SURFACE_CONTAINER_HIGH; }
-    public static int primary() { return PRIMARY; }
-    public static int onPrimary() { return ON_PRIMARY; }
-    public static int primaryContainer() { return PRIMARY_CONTAINER; }
-    public static int onPrimaryContainer() { return ON_PRIMARY_CONTAINER; }
-    public static int secondary() { return SECONDARY; }
-    public static int onSecondary() { return ON_SECONDARY; }
-    public static int secondaryContainer() { return SECONDARY_CONTAINER; }
-    public static int tertiary() { return TERTIARY; }
-    public static int error() { return ERROR; }
-    public static int onSurface() { return ON_SURFACE; }
-    public static int onSurfaceVariant() { return ON_SURFACE_VARIANT; }
-    public static int outlineVariant() { return OUTLINE_VARIANT; }
 
     public static int dp(Context ctx, float dp) {
         return Math.round(TypedValue.applyDimension(
                 TypedValue.COMPLEX_UNIT_DIP, dp, ctx.getResources().getDisplayMetrics()));
     }
+
+    public static int surfaceBase() { return 0xFF161512; }
+    public static int surfaceContainer() { return 0xFF201E1B; }
+    public static int surfaceLow() { return 0xFF262421; }
+    public static int surfaceHigh() { return 0xFF302E2C; }
+    public static int surfaceHighest() { return 0xFF3D3A36; }
+    public static int outlineVariant() { return 0xFF3D3A36; }
+
+    public static int onSurface() { return 0xFFECEAE6; }
+    public static int onSurfaceVariant() { return 0xFF9F9C96; }
+
+    public static int primary() { return 0xFF3692E7; }
+    public static int primaryContainer() { return 0xFF1B3A5C; }
+    public static int onPrimaryContainer() { return 0xFFD6E9FF; }
+
+    public static int secondary() { return 0xFF629924; }
+    public static int secondaryContainer() { return 0xFF263B14; }
+    public static int onSecondaryContainer() { return 0xFFD5F0B0; }
+
+    public static int error() { return 0xFFEF5350; }
+    public static int errorContainer() { return 0xFF421C1C; }
+    public static int warn() { return 0xFFE6A23C; }
 
     public static Drawable roundedSurface(Context ctx, int fillColor, float radiusDp) {
         GradientDrawable gd = new GradientDrawable();

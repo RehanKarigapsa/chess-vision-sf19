@@ -5,9 +5,10 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Full offline PGN Game Analysis & Report Engine powered by Stockfish 19
- * (the exact engine used by Lichess) and Lichess's open-source win-chance,
- * accuracy, and move-judgment formulas (lichess-org/lila).
+ * Full PGN Game Analysis & Report Engine powered by real Stockfish 19 evaluations.
+ * Computes move-by-move centipawn loss, accuracy %, critical positions,
+ * move classifications (Brilliant / Best / Excellent / Good / Inaccuracy / Mistake / Blunder),
+ * and annotated PGN export.
  */
 public final class GameAnalyzer {
 
@@ -40,8 +41,9 @@ public final class GameAnalyzer {
         public String bestPv;
         public int evalBeforeCp;
         public int evalAfterCp;
+        public double winBefore;
+        public double winAfter;
         public int cpLoss;
-        public double winPctLoss; // Lichess win% drop (0..100)
         public Classification classification;
         public boolean critical;
         public String explanation;
@@ -84,7 +86,7 @@ public final class GameAnalyzer {
                     "White: %.1f%% acc (ACPL %.0f) | ?! %d  ? %d  ?? %d  MW %d\n" +
                     "Black: %.1f%% acc (ACPL %.0f) | ?! %d  ? %d  ?? %d  MW %d\n" +
                     "Phases: Open %.1f%% · Mid %.1f%% · End %.1f%% (Focus: %s)\n" +
-                    "Analyzed %d moves · Lichess win%% model + Stockfish 19 (Offline)",
+                    "Analyzed %d moves with Stockfish",
                     whiteAccuracy, whiteAcpl, whiteInaccuracies, whiteMistakes, whiteBlunders, whiteMissedWins,
                     blackAccuracy, blackAcpl, blackInaccuracies, blackMistakes, blackBlunders, blackMissedWins,
                     openingAcc, middlegameAcc, endgameAcc, weakestPhase(),
@@ -96,49 +98,7 @@ public final class GameAnalyzer {
         void onProgress(int donePlies, int totalPlies);
     }
 
-    // Lichess open-source winning-chances sigmoid coefficient (lichess-org/lila)
-    private static final double LICHESS_WIN_SIGMOID_K = -0.00368208;
-
     private GameAnalyzer() {}
-
-    /**
-     * Converts centipawns (from a player's perspective) to Lichess win percent [0..100].
-     */
-    public static double cpToWinPercent(int cp) {
-        int clamped = Math.max(-1000, Math.min(1000, cp));
-        double winningChances = 2.0 / (1.0 + Math.exp(LICHESS_WIN_SIGMOID_K * clamped)) - 1.0;
-        return 50.0 + 50.0 * winningChances;
-    }
-
-    /**
-     * Computes Lichess win-percent loss for the moving side (0..100).
-     */
-    public static double computeWinPctLoss(int evalBeforeForMover, int evalAfterForMover) {
-        double before = cpToWinPercent(evalBeforeForMover);
-        double after = cpToWinPercent(evalAfterForMover);
-        return Math.max(0.0, before - after);
-    }
-
-    /**
-     * Exact Lichess per-move accuracy formula using win-percent drop.
-     */
-    public static double lichessMoveAccuracy(int evalBeforeForMover, int evalAfterForMover, boolean isBest) {
-        if (isBest) return 100.0;
-        double winDiff = computeWinPctLoss(evalBeforeForMover, evalAfterForMover);
-        double raw = 103.1668 * Math.exp(-0.04354 * winDiff) - 3.1669 + 1.0;
-        return Math.max(0.0, Math.min(100.0, raw));
-    }
-
-    /**
-     * Formats an evaluation comment compatible with Lichess Studies: [%eval +0.35] or [%eval #3].
-     */
-    public static String formatLichessEvalTag(Integer scoreCp, Integer scoreMate) {
-        if (scoreMate != null) {
-            return String.format(Locale.US, "[%%eval #%d]", scoreMate);
-        }
-        int cp = scoreCp != null ? scoreCp : 0;
-        return String.format(Locale.US, "[%%eval %+.2f]", cp / 100.0);
-    }
 
     public static GameReport analyzeMoves(
             StockfishEngine engine,
@@ -159,7 +119,7 @@ public final class GameAnalyzer {
         int openN = 0, midN = 0, endN = 0;
 
         StringBuilder pgn = new StringBuilder();
-        pgn.append("[Event \"Chess Vision SF19 Offline Analysis\"]\n\n");
+        pgn.append("[Event \"Chess Vision SF19 Game Report\"]\n\n");
 
         for (int i = 0; i < total; i++) {
             String uci = playedUcis.get(i);
@@ -180,14 +140,19 @@ public final class GameAnalyzer {
             StockfishEngine.AnalysisLine afterLine = engine.evaluatePositionSync(g.getFen(), evalDepth, movetimeMs);
             int evalAfter = toCp(afterLine, evalBefore);
 
-            boolean isBest = uci.equalsIgnoreCase(bestUci);
+            // Lichess Win% & Accuracy from moving side's perspective
             int evalBeforeForMover = white ? evalBefore : -evalBefore;
             int evalAfterForMover = white ? evalAfter : -evalAfter;
-            int loss = isBest ? 0 : Math.max(0, evalBeforeForMover - evalAfterForMover);
-            double winDrop = isBest ? 0.0 : computeWinPctLoss(evalBeforeForMover, evalAfterForMover);
+            double winBeforeMover = winPercent(evalBeforeForMover);
+            double winAfterMover = winPercent(evalAfterForMover);
+            int loss = evalBeforeForMover - evalAfterForMover;
+            if (uci.equalsIgnoreCase(bestUci)) {
+                loss = 0;
+                winAfterMover = Math.max(winAfterMover, winBeforeMover);
+            }
+            loss = Math.max(0, loss);
 
-            Classification cls = classify(loss, isBest, onlyOneLegal,
-                    evalBeforeForMover, evalAfterForMover);
+            Classification cls = classifyByWinLoss(winBeforeMover, winAfterMover, uci.equalsIgnoreCase(bestUci), onlyOneLegal);
             MoveReport mr = new MoveReport();
             mr.ply = i + 1;
             mr.whiteMove = white;
@@ -199,15 +164,16 @@ public final class GameAnalyzer {
             mr.bestPv = bestPv;
             mr.evalBeforeCp = evalBefore;
             mr.evalAfterCp = evalAfter;
+            mr.winBefore = winBeforeMover;
+            mr.winAfter = winAfterMover;
             mr.cpLoss = loss;
-            mr.winPctLoss = winDrop;
             mr.classification = cls;
-            mr.critical = winDrop >= 10.0 || loss >= 100 || cls == Classification.MISSED_WIN;
+            mr.critical = loss >= 100 || cls == Classification.MISSED_WIN || (winBeforeMover - winAfterMover) >= 18.0;
             mr.explanation = buildExplanation(mr);
             report.moves.add(mr);
             report.evalGraphCp.add(evalAfter);
 
-            double moveAcc = lichessMoveAccuracy(evalBeforeForMover, evalAfterForMover, isBest);
+            double moveAcc = accuracyFromWinLoss(winBeforeMover, winAfterMover);
             if (i < 20) {
                 openSum += moveAcc; openN++;
             } else if (nonKingPieces > 10) {
@@ -236,14 +202,10 @@ public final class GameAnalyzer {
 
             if (white) pgn.append((i / 2) + 1).append(". ");
             pgn.append(playedSan);
-            String evalTag = formatLichessEvalTag(
-                    afterLine != null ? afterLine.scoreCp : evalAfter,
-                    afterLine != null ? afterLine.scoreMate : null);
-            if (cls == Classification.INACCURACY) pgn.append("?! { ").append(evalTag).append(" Best: ").append(bestSan).append(" }");
-            else if (cls == Classification.MISTAKE) pgn.append("? { ").append(evalTag).append(" Best: ").append(bestSan).append(" }");
-            else if (cls == Classification.MISSED_WIN) pgn.append("? { ").append(evalTag).append(" Missed win, best: ").append(bestSan).append(" }");
-            else if (cls == Classification.BLUNDER) pgn.append("?? { ").append(evalTag).append(" Best: ").append(bestSan).append(" }");
-            else pgn.append(" { ").append(evalTag).append(" }");
+            if (cls == Classification.INACCURACY) pgn.append("?! {Best: ").append(bestSan).append("}");
+            else if (cls == Classification.MISTAKE) pgn.append("? {Best: ").append(bestSan).append("}");
+            else if (cls == Classification.MISSED_WIN) pgn.append("? {Missed win, best: ").append(bestSan).append("}");
+            else if (cls == Classification.BLUNDER) pgn.append("?? {Best: ").append(bestSan).append("}");
             pgn.append(' ');
 
             prevCp = evalAfter;
@@ -273,8 +235,8 @@ public final class GameAnalyzer {
         }
         String pvNote = (mr.bestPv != null && !mr.bestPv.isEmpty()) ? (" Line: " + mr.bestPv) : "";
         return String.format(Locale.US,
-                "%s played %s (%s, -%.1f%% win, -%.2f pawns). Engine preferred %s (eval %s -> %s).%s",
-                side, mr.playedSan, mr.classification.label, mr.winPctLoss, mr.cpLoss / 100.0,
+                "%s played %s (%s, -%.2f pawns). Engine preferred %s (eval %s -> %s).%s",
+                side, mr.playedSan, mr.classification.label, mr.cpLoss / 100.0,
                 mr.bestSan, beforeStr, afterStr, pvNote);
     }
 
@@ -301,24 +263,45 @@ public final class GameAnalyzer {
         return line.scoreCp != null ? line.scoreCp : fallback;
     }
 
-    /**
-     * Lichess-calibrated move judgment using win-percent loss thresholds:
-     * Inaccuracy >= 10%, Mistake >= 20%, Blunder >= 30%.
-     */
+    /** Lichess open-source Win% formula from centipawns. */
+    public static double winPercent(int cp) {
+        int clamped = Math.max(-1000, Math.min(1000, cp));
+        return 50.0 + 50.0 * (2.0 / (1.0 + Math.exp(-0.00368208 * clamped)) - 1.0);
+    }
+
+    /** Lichess open-source per-move Accuracy% from Win% difference. */
+    public static double accuracyFromWinLoss(double winBeforeMover, double winAfterMover) {
+        double winDiff = Math.max(0.0, winBeforeMover - winAfterMover);
+        return Math.max(0.0, Math.min(100.0, 103.1668 * Math.exp(-0.04354 * winDiff) - 3.1669));
+    }
+
+    /** Lichess-aligned move classification based on Win% loss. */
+    public static Classification classifyByWinLoss(double winBeforeMover, double winAfterMover,
+                                                   boolean isBest, boolean onlyOneLegal) {
+        if (onlyOneLegal) return Classification.FORCED;
+        double winDiff = Math.max(0.0, winBeforeMover - winAfterMover);
+        if (isBest || winDiff <= 2.0) return Classification.BEST;
+        if (winBeforeMover >= 70.0 && winAfterMover <= 52.0 && winDiff >= 15.0) {
+            return Classification.MISSED_WIN;
+        }
+        if (winDiff <= 5.0) return Classification.EXCELLENT;
+        if (winDiff <= 10.0) return Classification.GOOD;
+        if (winDiff <= 20.0) return Classification.INACCURACY;
+        if (winDiff <= 30.0) return Classification.MISTAKE;
+        return Classification.BLUNDER;
+    }
+
     public static Classification classify(int cpLoss, boolean isBest, boolean onlyOneLegal,
                                           int evalBeforeForMover, int evalAfterForMover) {
         if (onlyOneLegal) return Classification.FORCED;
-        double winBefore = cpToWinPercent(evalBeforeForMover);
-        double winAfter = cpToWinPercent(evalAfterForMover);
-        double winDrop = isBest ? 0.0 : Math.max(0.0, winBefore - winAfter);
-        if (isBest || winDrop <= 0.8) return Classification.BEST;
-        if (winBefore >= 70.0 && winAfter <= 55.0 && winDrop >= 20.0) {
+        if (isBest || cpLoss <= 10) return Classification.BEST;
+        if (evalBeforeForMover >= 250 && evalAfterForMover <= 60 && cpLoss >= 150) {
             return Classification.MISSED_WIN;
         }
-        if (winDrop <= 2.5) return Classification.EXCELLENT;
-        if (winDrop < 10.0) return Classification.GOOD;
-        if (winDrop < 20.0) return Classification.INACCURACY;
-        if (winDrop < 30.0) return Classification.MISTAKE;
+        if (cpLoss <= 25) return Classification.EXCELLENT;
+        if (cpLoss <= 55) return Classification.GOOD;
+        if (cpLoss <= 115) return Classification.INACCURACY;
+        if (cpLoss <= 240) return Classification.MISTAKE;
         return Classification.BLUNDER;
     }
 }
